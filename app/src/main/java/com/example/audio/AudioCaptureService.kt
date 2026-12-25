@@ -208,22 +208,15 @@ class AudioCaptureService : Service() {
                 // 1. Internal App/Web Media Audio Capture (STRICTLY excluding UI/tap/notification/alarm sounds!)
                 val wantsInternal = activeSource == CaptureSource.INTERNAL || activeSource == CaptureSource.MIXED
                 if (wantsInternal && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && mediaProjection != null) {
+                    // NOTE: Android forbids combining addMatchingUsage() and excludeUsage() on the same Builder.
+                    // addMatchingUsage() is already a strict allowlist: only USAGE_MEDIA and USAGE_GAME are captured,
+                    // automatically blocking touch clicks, keyboard sounds, notifications, ringtones, and alarms!
                     val configBuilder = AudioPlaybackCaptureConfiguration.Builder(mediaProjection!!)
                         .addMatchingUsage(AudioAttributes.USAGE_MEDIA)
                         .addMatchingUsage(AudioAttributes.USAGE_GAME)
 
                     if (!activeBlockSystemSounds) {
                         configBuilder.addMatchingUsage(AudioAttributes.USAGE_UNKNOWN)
-                    } else {
-                        // Explicitly exclude phone usage, clicks, notifications, ringtones, alarms & keyboard sounds
-                        configBuilder
-                            .excludeUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
-                            .excludeUsage(AudioAttributes.USAGE_NOTIFICATION)
-                            .excludeUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
-                            .excludeUsage(AudioAttributes.USAGE_NOTIFICATION_EVENT)
-                            .excludeUsage(AudioAttributes.USAGE_ALARM)
-                            .excludeUsage(AudioAttributes.USAGE_ASSISTANCE_ACCESSIBILITY)
-                            .excludeUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION_SIGNALLING)
                     }
 
                     val fmt = AudioFormat.Builder()

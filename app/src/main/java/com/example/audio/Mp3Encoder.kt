@@ -74,6 +74,7 @@ class Mp3Encoder(
         intf.setModules(vbr, common)
 
         gfp = lame.lame_init()
+        id3.id3tag_init(gfp)
         gfp.num_channels = channels.coerceIn(1, 2)
         gfp.in_samplerate = sampleRateHz
         gfp.out_samplerate = normalizeOutSampleRate(sampleRateHz)
@@ -81,6 +82,7 @@ class Mp3Encoder(
         gfp.mode = if (gfp.num_channels == 1) MPEGMode.MONO else MPEGMode.JOINT_STEREO
         gfp.quality = quality.coerceIn(0, 9)
         gfp.bWriteVbrTag = false
+        gfp.write_id3tag_automatic = false
 
         val initResult = lame.lame_init_params(gfp)
         require(initResult >= 0) { "LAME MP3 encoder initialization failed (code=$initResult)" }
