@@ -1,0 +1,6 @@
+{
+  "name": "সাউন্ডক্যাপ",
+  "description": "লোকাল ফাইল, ওয়েবসাইট ও যেকোনো অ্যাপের অডিও রেকর্ড করে MP3 ফরম্যাটে সংরক্ষণ করুন।",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

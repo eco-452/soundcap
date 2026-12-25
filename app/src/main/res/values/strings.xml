@@ -1,0 +1,15 @@
+<resources>
+    <string name="app_name">সাউন্ডক্যাপ</string>
+    <string name="app_tagline">অডিও ক্যাপচার ও MP3 স্টুডিও</string>
+    <string name="nav_record">রেকর্ড</string>
+    <string name="nav_library">লাইব্রেরি</string>
+    <string name="nav_browser">ওয়েব</string>
+    <string name="nav_settings">সেটিংস</string>
+    <string name="notification_channel_name">অডিও রেকর্ডিং</string>
+    <string name="notification_channel_desc">চলমান অডিও ক্যাপচারের অবস্থা এবং নিয়ন্ত্রণ</string>
+    <string name="notification_recording_title">অডিও রেকর্ড হচ্ছে</string>
+    <string name="notification_paused_title">রেকর্ডিং বিরতিতে</string>
+    <string name="notification_action_stop">থামান ও সেভ</string>
+    <string name="notification_action_pause">বিরতি</string>
+    <string name="notification_action_resume">চালু করুন</string>
+</resources>
