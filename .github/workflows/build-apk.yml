@@ -24,10 +24,12 @@ jobs:
           distribution: temurin
           java-version: "21"
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-        with:
-          accept-android-sdk-licenses: true
+      - name: Accept Android SDK licenses
+        run: |
+          SDK_DIR="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          SDKMANAGER=$(find "$SDK_DIR/cmdline-tools" -name sdkmanager -type f 2>/dev/null | sort -V | tail -n 1)
+          echo "Using sdkmanager: $SDKMANAGER"
+          yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
 
       - name: Set up Gradle cache
         uses: gradle/actions/setup-gradle@v4
@@ -68,6 +70,6 @@ jobs:
         with:
           tag_name: latest-apk
           name: "SoundCap Latest APK"
-          body: "সরাসরি এই নিচের **SoundCap-debug.apk** ফাইলটি ডাউনলোড করে আপনার Android ফোনে ইনস্টল করুন।"
+          body: "সরাসরি নিচের **SoundCap-debug.apk** ফাইলটি ডাউনলোড করে আপনার Android ফোনে ইনস্টল করুন।"
           files: dist/SoundCap-debug.apk
           make_latest: "true"
