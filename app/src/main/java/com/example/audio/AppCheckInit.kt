@@ -116,25 +116,40 @@ fun getOrCreateDebugAppCheckToken(context: Context): String? {
     }.getOrNull()
 }
 
+/** Result of attempting to store a Firebase App Check debug token. */
+enum class DebugTokenSaveResult {
+    SAVED,
+    INVALID_UUID,
+    FIREBASE_NOT_CONFIGURED,
+}
+
+/** True when google-services.json was compiled into this APK's string resources. */
+fun hasGoogleServicesConfig(context: Context): Boolean =
+    context.resources.getIdentifier("google_app_id", "string", context.packageName) != 0
+
 /**
  * Stores a user-supplied UUID debug token (for example, created with "Generate token" in
  * Firebase Console) synchronously in debug builds. App restart applies it cleanly.
  */
-fun saveDebugAppCheckToken(context: Context, rawToken: String): Boolean {
-    if (!BuildConfig.DEBUG) return false
+fun saveDebugAppCheckToken(context: Context, rawToken: String): DebugTokenSaveResult {
+    if (!BuildConfig.DEBUG) return DebugTokenSaveResult.FIREBASE_NOT_CONFIGURED
     val cleaned = rawToken.trim()
     val isValidUuid = runCatching { UUID.fromString(cleaned) }.isSuccess
-    if (!isValidUuid) return false
-    return runCatching {
-        val app = if (FirebaseApp.getApps(context).isEmpty()) {
+    if (!isValidUuid) return DebugTokenSaveResult.INVALID_UUID
+    if (!hasGoogleServicesConfig(context)) return DebugTokenSaveResult.FIREBASE_NOT_CONFIGURED
+    val app = runCatching {
+        if (FirebaseApp.getApps(context).isEmpty()) {
             FirebaseApp.initializeApp(context)
         } else {
             FirebaseApp.getInstance()
-        } ?: return false
+        }
+    }.getOrNull() ?: return DebugTokenSaveResult.FIREBASE_NOT_CONFIGURED
+    val saved = runCatching {
         val prefs = context.getSharedPreferences(
             "$DEBUG_STORE_PREFIX${app.persistenceKey}",
             Context.MODE_PRIVATE,
         )
         prefs.edit().putString(DEBUG_SECRET_KEY, cleaned).commit()
     }.getOrDefault(false)
+    return if (saved) DebugTokenSaveResult.SAVED else DebugTokenSaveResult.FIREBASE_NOT_CONFIGURED
 }

@@ -46,7 +46,9 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import com.example.BuildConfig
 import com.example.audio.CaptureSource
+import com.example.audio.DebugTokenSaveResult
 import com.example.audio.getOrCreateDebugAppCheckToken
+import com.example.audio.hasGoogleServicesConfig
 import com.example.audio.saveDebugAppCheckToken
 import com.example.data.preferences.AudioSettings
 import com.example.data.preferences.ThemePreference
@@ -261,9 +263,11 @@ fun SettingsScreen(
 @Composable
 private fun DebugAppCheckTokenCard() {
     val context = LocalContext.current
+    val hasConfig = remember { hasGoogleServicesConfig(context) }
     var currentToken by remember { mutableStateOf(getOrCreateDebugAppCheckToken(context).orEmpty()) }
     var customInput by remember { mutableStateOf("") }
     var statusBn by remember { mutableStateOf<String?>(null) }
+    var statusIsError by remember { mutableStateOf(false) }
 
     SettingsSectionCard(title = "AI ডিবাগ টোকেন (App Check)") {
         Text(
@@ -271,7 +275,20 @@ private fun DebugAppCheckTokenCard() {
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        if (currentToken.isNotBlank()) {
+        if (!hasConfig || currentToken.isBlank()) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.errorContainer,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(
+                    text = "এই APK বিল্ডে app/google-services.json ফাইলটি যুক্ত হয়নি (google_app_id পাওয়া যায়নি)। GitHub রিপোতে ফাইলটি ঠিক app/google-services.json নামে ও app/ ফোল্ডারের ভেতরে রেখে আবার APK বিল্ড করুন।",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onErrorContainer,
+                    modifier = Modifier.padding(10.dp),
+                )
+            }
+        } else {
             Surface(
                 shape = RoundedCornerShape(12.dp),
                 color = MaterialTheme.colorScheme.surfaceContainer,
@@ -289,6 +306,7 @@ private fun DebugAppCheckTokenCard() {
                 onClick = {
                     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                     cm.setPrimaryClip(ClipData.newPlainText("App Check Debug Token", currentToken))
+                    statusIsError = false
                     statusBn = "✓ টোকেন কপি হয়েছে! Firebase Console-এ পেস্ট করুন।"
                 },
                 modifier = Modifier
@@ -300,12 +318,6 @@ private fun DebugAppCheckTokenCard() {
                 Spacer(modifier = Modifier.width(6.dp))
                 Text("ডিবাগ টোকেন কপি করুন")
             }
-        } else {
-            Text(
-                text = "এই বিল্ডে Firebase কনফিগ পাওয়া যায়নি।",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.error,
-            )
         }
 
         OutlinedTextField(
@@ -315,6 +327,7 @@ private fun DebugAppCheckTokenCard() {
                 statusBn = null
             },
             singleLine = true,
+            enabled = hasConfig,
             label = { Text("অথবা Firebase-এ Generate করা টোকেন দিন") },
             modifier = Modifier
                 .fillMaxWidth()
@@ -322,15 +335,24 @@ private fun DebugAppCheckTokenCard() {
         )
         Button(
             onClick = {
-                if (saveDebugAppCheckToken(context, customInput)) {
-                    currentToken = customInput.trim()
-                    customInput = ""
-                    statusBn = "✓ সেভ হয়েছে! এখন অ্যাপটি পুরো বন্ধ করে আবার খুলুন।"
-                } else {
-                    statusBn = "সঠিক UUID টোকেন দিন (যেমন: 00000000-0000-4000-...)।"
+                when (saveDebugAppCheckToken(context, customInput)) {
+                    DebugTokenSaveResult.SAVED -> {
+                        currentToken = customInput.trim()
+                        customInput = ""
+                        statusIsError = false
+                        statusBn = "✓ সেভ হয়েছে! এখন অ্যাপটি পুরো বন্ধ করে আবার খুলুন।"
+                    }
+                    DebugTokenSaveResult.INVALID_UUID -> {
+                        statusIsError = true
+                        statusBn = "সঠিক UUID টোকেন দিন (যেমন: 00000000-0000-4000-...)।"
+                    }
+                    DebugTokenSaveResult.FIREBASE_NOT_CONFIGURED -> {
+                        statusIsError = true
+                        statusBn = "আগে app/google-services.json ঠিকমতো GitHub-এর app/ ফোল্ডারে রেখে নতুন APK বিল্ড করুন।"
+                    }
                 }
             },
-            enabled = customInput.isNotBlank(),
+            enabled = hasConfig && customInput.isNotBlank(),
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = 48.dp)
@@ -342,7 +364,7 @@ private fun DebugAppCheckTokenCard() {
             Text(
                 text = msg,
                 style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.secondary,
+                color = if (statusIsError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.secondary,
             )
         }
     }
