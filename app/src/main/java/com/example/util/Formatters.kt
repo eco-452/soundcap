@@ -52,6 +52,7 @@ object Formatters {
         "mixed" -> "অ্যাপ + ভয়েস"
         "microphone" -> "মাইক্রোফোন"
         "local" -> "লোকাল ফাইল"
+        "merged" -> "মার্জড"
         else -> "অডিও"
     }
 }

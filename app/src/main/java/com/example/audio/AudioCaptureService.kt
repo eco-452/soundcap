@@ -82,6 +82,8 @@ class AudioCaptureService : Service() {
                 activeSkipSilence = intent.getBooleanExtra(EXTRA_SKIP_SILENCE, false)
                 activeBlockSystemSounds = intent.getBooleanExtra(EXTRA_BLOCK_SYSTEM_SOUNDS, true)
                 customTitlePrefix = intent.getStringExtra(EXTRA_TITLE_PREFIX) ?: "SoundCap"
+                val autoStopMs = intent.getLongExtra(EXTRA_AUTO_STOP_MS, 0L)
+                setAutoStopDuration(autoStopMs)
 
                 val resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, Activity.RESULT_CANCELED)
                 val projectionData: Intent? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -177,6 +179,8 @@ class AudioCaptureService : Service() {
             bitrateKbps = activeBitrate,
             sampleRateHz = activeSampleRate,
             channels = activeChannels,
+            remainingTimerMs = activeAutoStopDurationMs,
+            autoStopDurationMs = activeAutoStopDurationMs,
             statusMessageBn = when (activeSource) {
                 CaptureSource.INTERNAL -> "শুধু মিডিয়া অডিও ক্যাপচার হচ্ছে (সিস্টেম শব্দ ব্লক)..."
                 CaptureSource.MY_VOICE -> "আপনার ভয়েস রেকর্ড হচ্ছে (নয়েস ক্যান্সেল + FX)..."
@@ -313,6 +317,13 @@ class AudioCaptureService : Service() {
                 var lastHwNsState = hwNsEnabled
 
                 while (isCapturing) {
+                    val deadline = autoStopDeadlineMs
+                    val nowLoopMs = System.currentTimeMillis()
+                    if (deadline > 0L && nowLoopMs >= deadline) {
+                        isCapturing = false
+                        break
+                    }
+
                     val fx = liveFxParams
                     if (hwNoiseSuppressor != null && fx.noiseCancelEnabled != lastHwNsState) {
                         lastHwNsState = fx.noiseCancelEnabled
@@ -322,6 +333,14 @@ class AudioCaptureService : Service() {
                     if (isPaused) {
                         if (hasInternal) internalRecord?.read(internalBuf, 0, internalBuf.size)
                         if (hasMic) micRecord?.read(micBuf, 0, micBuf.size)
+                        if (nowLoopMs - lastUiPushMs >= 200L) {
+                            lastUiPushMs = nowLoopMs
+                            val rem = if (deadline > 0L) (deadline - nowLoopMs).coerceAtLeast(0L) else 0L
+                            _snapshot.value = _snapshot.value.copy(
+                                remainingTimerMs = rem,
+                                autoStopDurationMs = activeAutoStopDurationMs,
+                            )
+                        }
                         continue
                     }
 
@@ -405,6 +424,10 @@ class AudioCaptureService : Service() {
                         val showSilentWarning = activeSource == CaptureSource.INTERNAL &&
                             silentFrames > activeSampleRate * 4L
 
+                        val remainingTimer = if (deadline > 0L) {
+                            (deadline - nowMs).coerceAtLeast(0L)
+                        } else 0L
+
                         _snapshot.value = _snapshot.value.copy(
                             phase = RecordingPhase.RECORDING,
                             elapsedMs = elapsedMs,
@@ -412,6 +435,8 @@ class AudioCaptureService : Service() {
                             currentLevel = normalizedLevel,
                             estimatedBytes = encoder.bytesWritten,
                             internalAudioSilentWarning = showSilentWarning,
+                            remainingTimerMs = remainingTimer,
+                            autoStopDurationMs = activeAutoStopDurationMs,
                         )
                     }
                 }
@@ -490,6 +515,8 @@ class AudioCaptureService : Service() {
             } finally {
                 isCapturing = false
                 isPaused = false
+                autoStopDeadlineMs = 0L
+                activeAutoStopDurationMs = 0L
                 runCatching { hwNoiseSuppressor?.release() }
                 runCatching { hwEchoCanceler?.release() }
                 runCatching { internalRecord?.release() }
@@ -636,12 +663,36 @@ class AudioCaptureService : Service() {
         const val EXTRA_TITLE_PREFIX = "extra_title_prefix"
         const val EXTRA_RESULT_CODE = "extra_result_code"
         const val EXTRA_PROJECTION_DATA = "extra_projection_data"
+        const val EXTRA_AUTO_STOP_MS = "extra_auto_stop_ms"
 
         @Volatile
         private var liveFxParams: LiveFxParams = LiveFxParams()
 
+        @Volatile
+        private var autoStopDeadlineMs: Long = 0L
+
+        @Volatile
+        private var activeAutoStopDurationMs: Long = 0L
+
         fun updateLiveFx(params: LiveFxParams) {
             liveFxParams = params
+        }
+
+        fun setAutoStopDuration(durationMs: Long) {
+            if (durationMs > 0L) {
+                activeAutoStopDurationMs = durationMs
+                autoStopDeadlineMs = System.currentTimeMillis() + durationMs
+            } else {
+                activeAutoStopDurationMs = 0L
+                autoStopDeadlineMs = 0L
+            }
+            val cur = _snapshot.value
+            if (cur.phase == RecordingPhase.RECORDING || cur.phase == RecordingPhase.PAUSED) {
+                _snapshot.value = cur.copy(
+                    remainingTimerMs = if (durationMs > 0L) durationMs else 0L,
+                    autoStopDurationMs = activeAutoStopDurationMs,
+                )
+            }
         }
 
         private val _snapshot = MutableStateFlow(CaptureSnapshot())

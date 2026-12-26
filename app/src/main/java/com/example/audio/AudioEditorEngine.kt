@@ -15,8 +15,10 @@ import kotlin.math.cos
 import kotlin.math.log10
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.pow
 import kotlin.math.sin
 import kotlin.math.sqrt
+import kotlin.math.tanh
 
 data class TimeRangeMs(
     val startMs: Long,
@@ -445,7 +447,11 @@ class AudioEditorEngine(
 
     /**
      * Renders the edited MP3 by keeping every millisecond outside [cutRegions],
-     * applying smooth 8ms micro-fades at cut boundaries to prevent audible clicks/pops.
+     * applying smooth 8ms micro-fades at cut boundaries, plus optional:
+     * - Peak Volume Normalization
+     * - Auto Fade-In / Fade-Out
+     * - 5-Band Peaking/Shelf Equalizer
+     * - Speed & Pitch adjustment
      */
     suspend fun renderEditedMp3(
         original: RecordingEntity,
@@ -456,6 +462,8 @@ class AudioEditorEngine(
         newTitle: String,
         bitrateKbps: Int,
         autoExport: Boolean,
+        fxOptions: EditorFxOptions = EditorFxOptions(),
+        analyzed: AnalyzedAudio? = null,
         onProgress: (Float) -> Unit = {},
     ): Result<RecordingEntity> = withContext(Dispatchers.IO) {
         val srcFile = File(original.filePath)
@@ -523,19 +531,91 @@ class AudioEditorEngine(
             codec.configure(format, null, null, 0)
             codec.start()
 
+            val totalCutMs = normalizedCuts.sumOf { it.durationMs }
+            val keptDurationMs = (original.durationMs - totalCutMs).coerceAtLeast(150L)
+            val rateFactor = if (fxOptions.hasSpeedOrPitch) {
+                (fxOptions.speedMultiplier * 2.0.pow(fxOptions.pitchSemitones / 12.0))
+                    .toFloat()
+                    .coerceIn(0.4f, 3.0f)
+            } else 1.0f
+
+            val normGain = if (fxOptions.normalizeEnabled && analyzed != null && analyzed.peaks.isNotEmpty()) {
+                var maxPeak = 0f
+                val wMs = analyzed.windowMs.toLong().coerceAtLeast(1L)
+                var cIdx = 0
+                for (i in analyzed.peaks.indices) {
+                    val tMs = i * wMs
+                    while (cIdx < normalizedCuts.size && tMs >= normalizedCuts[cIdx].endMs) cIdx++
+                    val insideCut = cIdx < normalizedCuts.size &&
+                        tMs >= normalizedCuts[cIdx].startMs && tMs < normalizedCuts[cIdx].endMs
+                    if (!insideCut && analyzed.peaks[i] > maxPeak) {
+                        maxPeak = analyzed.peaks[i]
+                    }
+                }
+                if (maxPeak > 0.015f) (0.94f / maxPeak).coerceIn(1.0f, 6.0f) else 1.0f
+            } else 1.0f
+
+            val useSoftLimiter = fxOptions.normalizeEnabled || fxOptions.hasActiveEq
+            var eqProcessor: FiveBandEqProcessor? = null
+
             val info = MediaCodec.BufferInfo()
             var inputDone = false
             var outputDone = false
             var frameIndex = 0L
             var keptFrames = 0L
+            var outFrames = 0L
             var cutCursor = 0
-            val fadeSamples = ((sampleRate * 8) / 1000).coerceAtLeast(32) // 8ms pop-free crossfade
+            var fadeSamples = ((sampleRate * 8) / 1000).coerceAtLeast(32) // 8ms pop-free crossfade
+            var estimatedOutFrames = ((keptDurationMs.toDouble() / rateFactor) * sampleRate / 1000.0).toLong().coerceAtLeast(1L)
+            var fadeInFrames = ((fxOptions.fadeInMs.coerceAtLeast(0L) * sampleRate) / 1000L)
+                .coerceAtMost(estimatedOutFrames / 2)
+            var fadeOutFrames = ((fxOptions.fadeOutMs.coerceAtLeast(0L) * sampleRate) / 1000L)
+                .coerceAtMost(estimatedOutFrames / 2)
+
             var lastWasCut = false
             var fadeInCounter = 0
+            var resamplePhase = 0.0
+            var prevSampleFloats = FloatArray(channels)
+            var curSampleFloats = FloatArray(channels)
 
             val outChunk = ShortArray(4096)
             var outChunkPos = 0
             var lastProgressMs = 0L
+
+            fun emitProcessedFrame(rawFrame: FloatArray, enc: Mp3Encoder) {
+                // Global Fade-In / Fade-Out envelope
+                var envGain = normGain
+                if (fadeInFrames > 0L && outFrames < fadeInFrames) {
+                    envGain *= (outFrames.toFloat() / fadeInFrames.toFloat()).coerceIn(0f, 1f)
+                }
+                if (fadeOutFrames > 0L) {
+                    val remaining = (estimatedOutFrames - outFrames).coerceAtLeast(0L)
+                    if (remaining < fadeOutFrames) {
+                        envGain *= (remaining.toFloat() / fadeOutFrames.toFloat()).coerceIn(0f, 1f)
+                    }
+                }
+
+                val eq = eqProcessor
+                for (c in 0 until channels) {
+                    var s = (rawFrame[c] / 32768f) * envGain
+                    if (eq != null) {
+                        s = eq.processSample(c, s)
+                    }
+                    if (useSoftLimiter && abs(s) > 0.88f) {
+                        s = tanh(s * 1.05f).coerceIn(-0.99f, 0.99f)
+                    } else {
+                        s = s.coerceIn(-1f, 1f)
+                    }
+                    outChunk[outChunkPos++] = (s * 32767f).toInt()
+                        .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+                        .toShort()
+                }
+                outFrames++
+                if (outChunkPos >= outChunk.size - channels) {
+                    enc.encodeInterleaved(outChunk, outChunkPos)
+                    outChunkPos = 0
+                }
+            }
 
             while (!outputDone) {
                 if (!inputDone) {
@@ -567,6 +647,16 @@ class AudioEditorEngine(
                         if (outFmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
                             channels = outFmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceIn(1, 2)
                         }
+                        fadeSamples = ((sampleRate * 8) / 1000).coerceAtLeast(32)
+                        estimatedOutFrames = ((keptDurationMs.toDouble() / rateFactor) * sampleRate / 1000.0).toLong().coerceAtLeast(1L)
+                        fadeInFrames = ((fxOptions.fadeInMs.coerceAtLeast(0L) * sampleRate) / 1000L)
+                            .coerceAtMost(estimatedOutFrames / 2)
+                        fadeOutFrames = ((fxOptions.fadeOutMs.coerceAtLeast(0L) * sampleRate) / 1000L)
+                            .coerceAtMost(estimatedOutFrames / 2)
+                        if (prevSampleFloats.size != channels) {
+                            prevSampleFloats = FloatArray(channels)
+                            curSampleFloats = FloatArray(channels)
+                        }
                     }
                     outIdx >= 0 -> {
                         val outBuf = codec.getOutputBuffer(outIdx)
@@ -579,6 +669,9 @@ class AudioEditorEngine(
                                     bitrateKbps = bitrateKbps,
                                     quality = 5,
                                 )
+                                if (fxOptions.hasActiveEq) {
+                                    eqProcessor = FiveBandEqProcessor(sampleRate, channels, fxOptions.eqBandsDb)
+                                }
                             }
 
                             outBuf.position(info.offset)
@@ -586,6 +679,7 @@ class AudioEditorEngine(
                             val shortBuf = outBuf.order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
                             val totalShorts = shortBuf.remaining()
                             val frames = totalShorts / channels
+                            val enc = encoder
 
                             for (f in 0 until frames) {
                                 val curMs = (frameIndex * 1000L) / sampleRate
@@ -608,12 +702,11 @@ class AudioEditorEngine(
                                     fadeInCounter = 0
                                 }
 
-                                val gain = if (fadeInCounter < fadeSamples) {
+                                val microGain = if (fadeInCounter < fadeSamples) {
                                     val g = fadeInCounter.toFloat() / fadeSamples.toFloat()
                                     fadeInCounter++
                                     g
                                 } else {
-                                    // Smooth fade-out right before entering next cut region
                                     if (cutCursor < normalizedCuts.size) {
                                         val distMs = normalizedCuts[cutCursor].startMs - curMs
                                         if (distMs in 0..8) (distMs.toFloat() / 8f).coerceIn(0f, 1f) else 1f
@@ -621,16 +714,27 @@ class AudioEditorEngine(
                                 }
 
                                 for (c in 0 until channels) {
-                                    val s = (shortBuf.get(f * channels + c) * gain).toInt()
-                                        .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
-                                        .toShort()
-                                    outChunk[outChunkPos++] = s
+                                    curSampleFloats[c] = shortBuf.get(f * channels + c).toFloat() * microGain
                                 }
                                 keptFrames++
 
-                                if (outChunkPos >= outChunk.size - channels) {
-                                    encoder.encodeInterleaved(outChunk, outChunkPos)
-                                    outChunkPos = 0
+                                if (!fxOptions.hasSpeedOrPitch) {
+                                    emitProcessedFrame(curSampleFloats, enc)
+                                } else {
+                                    val interpFrame = FloatArray(channels)
+                                    while (resamplePhase < 1.0) {
+                                        val frac = resamplePhase.toFloat()
+                                        for (c in 0 until channels) {
+                                            interpFrame[c] = prevSampleFloats[c] +
+                                                (curSampleFloats[c] - prevSampleFloats[c]) * frac
+                                        }
+                                        emitProcessedFrame(interpFrame, enc)
+                                        resamplePhase += rateFactor.toDouble()
+                                    }
+                                    resamplePhase -= 1.0
+                                    for (c in 0 until channels) {
+                                        prevSampleFloats[c] = curSampleFloats[c]
+                                    }
                                 }
                             }
                         }
@@ -655,7 +759,7 @@ class AudioEditorEngine(
             encoder?.close()
             encoder = null
 
-            val newDurationMs = (keptFrames * 1000L) / sampleRate
+            val newDurationMs = (outFrames * 1000L) / sampleRate
             if (tempOut.length() <= 0L || newDurationMs < 150L) {
                 tempOut.delete()
                 return@withContext Result.failure(

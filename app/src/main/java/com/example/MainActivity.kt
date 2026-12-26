@@ -136,6 +136,11 @@ private fun SoundCapRoot(mainVm: MainViewModel) {
     val playbackState by mainVm.playbackState.collectAsStateWithLifecycle()
     val pickedLocalFile by mainVm.pickedLocalFile.collectAsStateWithLifecycle()
     val conversionState by mainVm.conversionState.collectAsStateWithLifecycle()
+    val sleepTimerMinutes by mainVm.sleepTimerMinutes.collectAsStateWithLifecycle()
+    val isMergeMode by mainVm.isMergeMode.collectAsStateWithLifecycle()
+    val selectedForMergeIds by mainVm.selectedForMergeIds.collectAsStateWithLifecycle()
+    val toolBusyMessage by mainVm.toolBusyMessage.collectAsStateWithLifecycle()
+    val toolProgress by mainVm.toolProgress.collectAsStateWithLifecycle()
 
     // Pending capture metadata while awaiting runtime permission / MediaProjection consent
     var pendingCaptureSource by remember { mutableStateOf<CaptureSource?>(null) }
@@ -388,6 +393,8 @@ private fun SoundCapRoot(mainVm: MainViewModel) {
                                 onReverbRoomSizeChange = mainVm::setReverbRoomSize,
                                 onVoiceBoostChange = mainVm::setVoiceBoost,
                                 onApplyPreset = mainVm::applyPreset,
+                                sleepTimerMinutes = sleepTimerMinutes,
+                                onSelectSleepTimer = mainVm::setSleepTimerMinutes,
                             )
                         }
 
@@ -422,6 +429,16 @@ private fun SoundCapRoot(mainVm: MainViewModel) {
                                         launchSingleTop = true
                                     }
                                 },
+                                isMergeMode = isMergeMode,
+                                selectedForMergeIds = selectedForMergeIds,
+                                toolBusyMessage = toolBusyMessage,
+                                toolProgress = toolProgress,
+                                onToggleMergeMode = mainVm::toggleMergeMode,
+                                onToggleMergeSelection = mainVm::toggleMergeSelection,
+                                onMergeSelected = mainVm::mergeSelectedRecordings,
+                                onSplitEqualParts = mainVm::splitRecordingEqualParts,
+                                onSaveId3Tags = mainVm::saveId3Tags,
+                                onSetAsSystemTone = mainVm::setAsSystemTone,
                             )
                         }
 
@@ -505,6 +522,21 @@ private fun SoundCapRoot(mainVm: MainViewModel) {
                                     editorVm.saveEditedAudio(
                                         saveAsCopy = saveAsCopy,
                                         customTitle = title,
+                                        bitrateKbps = settings.bitrateKbps,
+                                        autoExport = settings.autoExportToMusic,
+                                    )
+                                },
+                                onNormalizeChange = editorVm::setNormalizeEnabled,
+                                onFadeInChange = editorVm::setFadeInMs,
+                                onFadeOutChange = editorVm::setFadeOutMs,
+                                onEqBandChange = editorVm::setEqBand,
+                                onApplyEqPreset = editorVm::applyEqPreset,
+                                onSpeedChange = editorVm::setSpeedMultiplier,
+                                onPitchChange = editorVm::setPitchSemitones,
+                                onResetFx = editorVm::resetAudioFx,
+                                onSplitAtPlayhead = { playhead ->
+                                    editorVm.splitAtPlayhead(
+                                        playheadMs = playhead,
                                         bitrateKbps = settings.bitrateKbps,
                                         autoExport = settings.autoExportToMusic,
                                     )

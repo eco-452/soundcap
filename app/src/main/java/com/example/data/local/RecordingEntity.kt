@@ -18,4 +18,8 @@ data class RecordingEntity(
     val createdAt: Long = System.currentTimeMillis(),
     val mediaStoreUri: String? = null,
     val isExported: Boolean = false,
+    val artist: String = "",
+    val album: String = "",
+    val year: String = "",
+    val coverArtPath: String? = null,
 )

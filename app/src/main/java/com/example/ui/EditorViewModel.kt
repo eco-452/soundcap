@@ -5,6 +5,8 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.SoundCapApp
 import com.example.audio.AnalyzedAudio
+import com.example.audio.EditorFxOptions
+import com.example.audio.EqPreset
 import com.example.audio.PlaybackState
 import com.example.audio.TimeRangeMs
 import com.example.data.local.RecordingEntity
@@ -57,6 +59,11 @@ data class EditorUiState(
     val isSaving: Boolean = false,
     val saveProgress: Float = 0f,
     val savedRecording: RecordingEntity? = null,
+
+    // Normalize, Fade, 5-Band EQ, Speed/Pitch DSP options
+    val fxOptions: EditorFxOptions = EditorFxOptions(),
+    val eqPresetId: String = EqPreset.FLAT.id,
+    val isSplitting: Boolean = false,
 ) {
     val durationMs: Long get() = analyzed?.durationMs ?: recording?.durationMs ?: 0L
 
@@ -88,12 +95,13 @@ data class EditorUiState(
         }
 
     val remainingDurationMs: Long get() = (durationMs - totalRemovedMs).coerceAtLeast(0L)
-    val hasEdits: Boolean get() = totalRemovedMs > 0L
+    val hasEdits: Boolean get() = totalRemovedMs > 0L || fxOptions.hasAnyEffect
 }
 
 class EditorViewModel(application: Application) : AndroidViewModel(application) {
     private val container = (application as SoundCapApp).container
     private val editorEngine = container.editorEngine
+    private val toolsEngine = container.toolsEngine
     private val repository = container.repository
     private val playerController = container.playerController
 
@@ -393,6 +401,84 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         )
     }
 
+    // --- Normalize, Fade-In/Out, 5-Band EQ, Speed/Pitch controls ---
+    fun setNormalizeEnabled(enabled: Boolean) {
+        val cur = _state.value
+        _state.value = cur.copy(fxOptions = cur.fxOptions.copy(normalizeEnabled = enabled))
+    }
+
+    fun setFadeInMs(ms: Long) {
+        val cur = _state.value
+        _state.value = cur.copy(fxOptions = cur.fxOptions.copy(fadeInMs = ms.coerceIn(0L, 10_000L)))
+    }
+
+    fun setFadeOutMs(ms: Long) {
+        val cur = _state.value
+        _state.value = cur.copy(fxOptions = cur.fxOptions.copy(fadeOutMs = ms.coerceIn(0L, 10_000L)))
+    }
+
+    fun setEqBand(index: Int, db: Float) {
+        val cur = _state.value
+        val updated = cur.fxOptions.eqBandsDb.toMutableList()
+        if (index in updated.indices) {
+            updated[index] = db.coerceIn(-12f, 12f)
+            _state.value = cur.copy(
+                fxOptions = cur.fxOptions.copy(eqBandsDb = updated),
+                eqPresetId = "custom",
+            )
+        }
+    }
+
+    fun applyEqPreset(preset: EqPreset) {
+        val cur = _state.value
+        _state.value = cur.copy(
+            fxOptions = cur.fxOptions.copy(eqBandsDb = preset.bandsDb),
+            eqPresetId = preset.id,
+        )
+    }
+
+    fun setSpeedMultiplier(speed: Float) {
+        val cur = _state.value
+        _state.value = cur.copy(fxOptions = cur.fxOptions.copy(speedMultiplier = speed.coerceIn(0.5f, 2.0f)))
+    }
+
+    fun setPitchSemitones(semitones: Float) {
+        val cur = _state.value
+        _state.value = cur.copy(fxOptions = cur.fxOptions.copy(pitchSemitones = semitones.coerceIn(-6f, 6f)))
+    }
+
+    fun resetAudioFx() {
+        val cur = _state.value
+        _state.value = cur.copy(fxOptions = EditorFxOptions(), eqPresetId = EqPreset.FLAT.id)
+    }
+
+    fun splitAtPlayhead(playheadMs: Long, bitrateKbps: Int, autoExport: Boolean) {
+        val cur = _state.value
+        val rec = cur.recording ?: return
+        if (cur.isSplitting || cur.isSaving) return
+        val point = playheadMs.coerceIn(0L, cur.durationMs)
+        if (point < 300L || cur.durationMs - point < 300L) {
+            _events.tryEmit("মাঝামাঝি কোনো অবস্থানে প্লেহেড রাখুন")
+            return
+        }
+        playerController.stop()
+        _state.value = cur.copy(isSplitting = true)
+        viewModelScope.launch {
+            val res = toolsEngine.splitRecording(
+                recording = rec,
+                splitPointsMs = listOf(point),
+                bitrateKbps = bitrateKbps,
+                autoExport = autoExport,
+            )
+            _state.value = _state.value.copy(isSplitting = false)
+            res.onSuccess { parts ->
+                _events.tryEmit("প্লেহেড থেকে ${parts.size}টি আলাদা MP3 তৈরি হয়েছে!")
+            }.onFailure { err ->
+                _events.tryEmit(err.localizedMessage ?: "স্প্লিট করা যায়নি")
+            }
+        }
+    }
+
     fun saveEditedAudio(
         saveAsCopy: Boolean,
         customTitle: String,
@@ -403,7 +489,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         val rec = cur.recording ?: return
         if (cur.isSaving) return
         if (!cur.hasEdits) {
-            _events.tryEmit("প্রথমে কোনো অংশ কাটুন বা ট্রিম করুন।")
+            _events.tryEmit("প্রথমে কোনো অংশ কাটুন, ট্রিম করুন বা ইফেক্ট পরিবর্তন করুন।")
             return
         }
         playerController.stop()
@@ -421,6 +507,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 },
                 bitrateKbps = bitrateKbps,
                 autoExport = autoExport,
+                fxOptions = cur.fxOptions,
+                analyzed = cur.analyzed,
                 onProgress = { prog ->
                     _state.value = _state.value.copy(saveProgress = prog)
                 },

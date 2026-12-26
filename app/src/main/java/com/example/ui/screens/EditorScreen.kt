@@ -66,8 +66,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.audio.EqPreset
 import com.example.audio.PlaybackState
 import com.example.ui.EditorUiState
+import com.example.ui.components.EditorFxSection
 import com.example.ui.components.StudioPillBadge
 import com.example.ui.components.ZoomableWaveformEditor
 import com.example.util.Formatters
@@ -98,6 +100,15 @@ fun EditorScreen(
     onTogglePreview: () -> Unit,
     onSeek: (Long) -> Unit,
     onSave: (saveAsCopy: Boolean, title: String) -> Unit,
+    onNormalizeChange: (Boolean) -> Unit = {},
+    onFadeInChange: (Long) -> Unit = {},
+    onFadeOutChange: (Long) -> Unit = {},
+    onEqBandChange: (Int, Float) -> Unit = { _, _ -> },
+    onApplyEqPreset: (EqPreset) -> Unit = {},
+    onSpeedChange: (Float) -> Unit = {},
+    onPitchChange: (Float) -> Unit = {},
+    onResetFx: () -> Unit = {},
+    onSplitAtPlayhead: (Long) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var showSaveDialog by remember { mutableStateOf(false) }
@@ -672,6 +683,25 @@ fun EditorScreen(
                             )
                         }
 
+                        Spacer(modifier = Modifier.height(16.dp))
+
+                        // Split-at-Playhead + Normalize + Fade-In/Out + 5-Band EQ + Speed/Pitch
+                        EditorFxSection(
+                            fxOptions = state.fxOptions,
+                            eqPresetId = state.eqPresetId,
+                            playheadMs = playheadMs,
+                            isSplitting = state.isSplitting,
+                            onNormalizeChange = onNormalizeChange,
+                            onFadeInChange = onFadeInChange,
+                            onFadeOutChange = onFadeOutChange,
+                            onEqBandChange = onEqBandChange,
+                            onApplyEqPreset = onApplyEqPreset,
+                            onSpeedChange = onSpeedChange,
+                            onPitchChange = onPitchChange,
+                            onResetFx = onResetFx,
+                            onSplitAtPlayhead = { onSplitAtPlayhead(playheadMs) },
+                        )
+
                         Spacer(modifier = Modifier.height(22.dp))
 
                         // Saving Progress or Final Export CTA
@@ -718,7 +748,7 @@ fun EditorScreen(
                                     text = if (state.hasEdits) {
                                         "এডিট সেভ ও MP3 ডাউনলোড করুন"
                                     } else {
-                                        "প্রথমে কোনো অংশ কাটুন বা ট্রিম করুন"
+                                        "প্রথমে কাটুন, ট্রিম বা ইফেক্ট যুক্ত করুন"
                                     },
                                     style = MaterialTheme.typography.labelLarge,
                                 )

@@ -61,6 +61,8 @@ data class CaptureSnapshot(
     val lastSavedId: Long? = null,
     val internalAudioSilentWarning: Boolean = false,
     val hardwareNsActive: Boolean = false,
+    val remainingTimerMs: Long = 0L,
+    val autoStopDurationMs: Long = 0L,
 )
 
 data class ConversionState(

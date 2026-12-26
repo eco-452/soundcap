@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import android.net.Uri
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
@@ -24,6 +26,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Album
+import androidx.compose.material.icons.rounded.CallSplit
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCut
@@ -31,7 +35,9 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.DriveFileRenameOutline
 import androidx.compose.material.icons.rounded.FolderCopy
+import androidx.compose.material.icons.rounded.Merge
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Search
@@ -39,9 +45,11 @@ import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -60,6 +68,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -69,9 +78,13 @@ import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.audio.PlaybackState
+import com.example.audio.RingtoneHelper
+import com.example.audio.SystemToneType
 import com.example.data.local.RecordingEntity
+import com.example.ui.components.Id3TagDialog
 import com.example.ui.components.StudioPillBadge
 import com.example.util.Formatters
+import java.io.File
 
 @Composable
 fun LibraryScreen(
@@ -91,11 +104,28 @@ fun LibraryScreen(
     onRename: (RecordingEntity, String) -> Unit,
     onDelete: (RecordingEntity) -> Unit,
     onImportLocalFile: () -> Unit,
+    isMergeMode: Boolean = false,
+    selectedForMergeIds: Set<Long> = emptySet(),
+    toolBusyMessage: String? = null,
+    toolProgress: Float = 0f,
+    onToggleMergeMode: () -> Unit = {},
+    onToggleMergeSelection: (Long) -> Unit = {},
+    onMergeSelected: (String) -> Unit = {},
+    onSplitEqualParts: (RecordingEntity, Int) -> Unit = { _, _ -> },
+    onSaveId3Tags: (RecordingEntity, String, String, String, String, Uri?) -> Unit = { _, _, _, _, _, _ -> },
+    onSetAsSystemTone: (RecordingEntity, SystemToneType) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier,
 ) {
+    val context = LocalContext.current
     var renameTarget by remember { mutableStateOf<RecordingEntity?>(null) }
     var renameText by remember { mutableStateOf("") }
     var deleteTarget by remember { mutableStateOf<RecordingEntity?>(null) }
+    var id3Target by remember { mutableStateOf<RecordingEntity?>(null) }
+    var splitTarget by remember { mutableStateOf<RecordingEntity?>(null) }
+    var toneTarget by remember { mutableStateOf<RecordingEntity?>(null) }
+    var showMergeTitleDialog by remember { mutableStateOf(false) }
+    var mergeTitleText by remember { mutableStateOf("Merged_Audio") }
+    var showWriteSettingsDialog by remember { mutableStateOf(false) }
 
     Box(
         modifier = modifier
@@ -129,11 +159,58 @@ fun LibraryScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                StudioPillBadge(
-                    text = "Music/SoundCap",
-                    containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (totalCount >= 2) {
+                        FilterChip(
+                            selected = isMergeMode,
+                            onClick = onToggleMergeMode,
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = if (isMergeMode) Icons.Rounded.Close else Icons.Rounded.Merge,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            },
+                            label = { Text(if (isMergeMode) "বাতিল" else "মার্জ") },
+                            modifier = Modifier.testTag("library_merge_mode_button"),
+                        )
+                    } else {
+                        StudioPillBadge(
+                            text = "Music/SoundCap",
+                            containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                        )
+                    }
+                }
+            }
+
+            AnimatedVisibility(visible = toolBusyMessage != null) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 10.dp),
+                ) {
+                    Column(modifier = Modifier.padding(12.dp)) {
+                        Text(
+                            text = toolBusyMessage ?: "",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        LinearProgressIndicator(
+                            progress = { toolProgress },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(6.dp)),
+                            color = MaterialTheme.colorScheme.secondary,
+                        )
+                    }
+                }
             }
 
             Spacer(modifier = Modifier.height(14.dp))
@@ -213,6 +290,11 @@ fun LibraryScreen(
                     onClick = { onFilterChange("microphone") },
                     label = { Text("মাইক্রোফোন") },
                 )
+                FilterChip(
+                    selected = activeFilter == "merged",
+                    onClick = { onFilterChange("merged") },
+                    label = { Text("মার্জড") },
+                )
             }
 
             Spacer(modifier = Modifier.height(10.dp))
@@ -225,7 +307,7 @@ fun LibraryScreen(
             } else {
                 LazyColumn(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
-                    contentPadding = PaddingValues(bottom = 104.dp),
+                    contentPadding = PaddingValues(bottom = 112.dp),
                     modifier = Modifier.fillMaxSize(),
                 ) {
                     items(recordings, key = { it.id }) { recording ->
@@ -234,11 +316,17 @@ fun LibraryScreen(
                             recording = recording,
                             isPlaying = isActive && playbackState.isPlaying,
                             isActive = isActive,
+                            isMergeMode = isMergeMode,
+                            isSelectedForMerge = recording.id in selectedForMergeIds,
+                            onToggleMergeSelect = { onToggleMergeSelection(recording.id) },
                             onPlayToggle = { onPlayToggle(recording) },
                             onEdit = { onEdit(recording) },
                             onDownload = { onDownloadToMusic(recording) },
                             onSaveAs = { onSaveAsCustom(recording) },
                             onShare = { onShare(recording) },
+                            onSplitClick = { splitTarget = recording },
+                            onId3Click = { id3Target = recording },
+                            onRingtoneClick = { toneTarget = recording },
                             onRenameClick = {
                                 renameTarget = recording
                                 renameText = recording.title
@@ -250,20 +338,67 @@ fun LibraryScreen(
             }
         }
 
-        // Floating Action Button to import local file -> MP3
-        FloatingActionButton(
-            onClick = onImportLocalFile,
-            containerColor = MaterialTheme.colorScheme.secondary,
-            contentColor = MaterialTheme.colorScheme.onSecondary,
+        // Sticky Merge Action Bar when in Merge Mode
+        AnimatedVisibility(
+            visible = isMergeMode,
             modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .padding(end = 20.dp, bottom = 18.dp)
-                .testTag("library_import_fab"),
+                .align(Alignment.BottomCenter)
+                .padding(horizontal = 18.dp, vertical = 16.dp),
         ) {
-            Icon(
-                imageVector = Icons.Rounded.Add,
-                contentDescription = "লোকাল ফাইল থেকে MP3 তৈরি করুন",
-            )
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = MaterialTheme.colorScheme.secondaryContainer,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary),
+                modifier = Modifier.fillMaxWidth().widthIn(max = 560.dp),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = "${selectedForMergeIds.size}টি অডিও নির্বাচিত",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                    )
+                    Button(
+                        onClick = {
+                            mergeTitleText = "Merged_${System.currentTimeMillis() % 1000}"
+                            showMergeTitleDialog = true
+                        },
+                        enabled = selectedForMergeIds.size >= 2,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.secondary,
+                            contentColor = MaterialTheme.colorScheme.onSecondary,
+                        ),
+                        modifier = Modifier.testTag("library_merge_confirm_button"),
+                    ) {
+                        Icon(Icons.Rounded.Merge, null, Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("একসাথে জোড়া দিন")
+                    }
+                }
+            }
+        }
+
+        // Floating Action Button to import local file -> MP3
+        if (!isMergeMode) {
+            FloatingActionButton(
+                onClick = onImportLocalFile,
+                containerColor = MaterialTheme.colorScheme.secondary,
+                contentColor = MaterialTheme.colorScheme.onSecondary,
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 20.dp, bottom = 18.dp)
+                    .testTag("library_import_fab"),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Add,
+                    contentDescription = "লোকাল ফাইল থেকে MP3 তৈরি করুন",
+                )
+            }
         }
     }
 
@@ -319,6 +454,150 @@ fun LibraryScreen(
             },
         )
     }
+    // Merge Title Dialog
+    if (showMergeTitleDialog) {
+        AlertDialog(
+            onDismissRequest = { showMergeTitleDialog = false },
+            title = { Text("মার্জ করা MP3 এর নাম দিন") },
+            text = {
+                OutlinedTextField(
+                    value = mergeTitleText,
+                    onValueChange = { mergeTitleText = it },
+                    singleLine = true,
+                    label = { Text("ফাইলের নাম") },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showMergeTitleDialog = false
+                        onMergeSelected(mergeTitleText)
+                    },
+                ) { Text("মার্জ শুরু করুন") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showMergeTitleDialog = false }) { Text("বাতিল") }
+            },
+        )
+    }
+
+    // Split Parts Dialog
+    splitTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { splitTarget = null },
+            title = { Text("অডিও ভাগ করুন (Split)") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("“${target.title}” কয়টি সমান অংশে ভাগ করতে চান?")
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(2, 3, 4).forEach { parts ->
+                            Button(
+                                onClick = {
+                                    splitTarget = null
+                                    onSplitEqualParts(target, parts)
+                                },
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Text("$parts ভাগ")
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { splitTarget = null }) { Text("বাতিল") }
+            },
+        )
+    }
+
+    // ID3 Tag & Cover Art Dialog
+    id3Target?.let { target ->
+        Id3TagDialog(
+            recording = target,
+            onDismiss = { id3Target = null },
+            onSave = { title, artist, album, year, coverUri ->
+                id3Target = null
+                onSaveId3Tags(target, title, artist, album, year, coverUri)
+            },
+        )
+    }
+
+    // Ringtone / Alarm / Notification Dialog
+    toneTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { toneTarget = null },
+            title = { Text("সিস্টেম টোন হিসেবে সেট করুন") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("“${target.title}” কোথায় ব্যবহার করতে চান?")
+                    SystemToneType.entries.forEach { toneType ->
+                        Surface(
+                            onClick = {
+                                if (RingtoneHelper.canWriteSettings(context)) {
+                                    toneTarget = null
+                                    onSetAsSystemTone(target, toneType)
+                                } else {
+                                    showWriteSettingsDialog = true
+                                }
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.secondaryContainer,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("set_tone_${toneType.name.lowercase()}"),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.MusicNote,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Text(
+                                    text = "${toneType.labelBn} হিসেবে সেট করুন",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { toneTarget = null }) { Text("বাতিল") }
+            },
+        )
+    }
+
+    // Write Settings Permission Explanation Dialog
+    if (showWriteSettingsDialog) {
+        AlertDialog(
+            onDismissRequest = { showWriteSettingsDialog = false },
+            title = { Text("সেটিংস পরিবর্তনের অনুমতি") },
+            text = {
+                Text("রিংটোন বা অ্যালার্ম সেট করতে Android-এর “Modify system settings” অনুমতিটি চালু করা প্রয়োজন।")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showWriteSettingsDialog = false
+                        runCatching { context.startActivity(RingtoneHelper.createWriteSettingsIntent(context)) }
+                    },
+                ) { Text("অনুমতি দিন") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showWriteSettingsDialog = false }) { Text("পরে করব") }
+            },
+        )
+    }
 }
 
 @Composable
@@ -326,19 +605,29 @@ private fun RecordingItemCard(
     recording: RecordingEntity,
     isPlaying: Boolean,
     isActive: Boolean,
+    isMergeMode: Boolean,
+    isSelectedForMerge: Boolean,
+    onToggleMergeSelect: () -> Unit,
     onPlayToggle: () -> Unit,
     onEdit: () -> Unit,
     onDownload: () -> Unit,
     onSaveAs: () -> Unit,
     onShare: () -> Unit,
+    onSplitClick: () -> Unit,
+    onId3Click: () -> Unit,
+    onRingtoneClick: () -> Unit,
     onRenameClick: () -> Unit,
     onDeleteClick: () -> Unit,
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
+    val coverFile = remember(recording.coverArtPath) {
+        recording.coverArtPath?.let { File(it).takeIf { f -> f.exists() } }
+    }
 
     Surface(
+        onClick = { if (isMergeMode) onToggleMergeSelect() else onPlayToggle() },
         shape = RoundedCornerShape(18.dp),
-        color = if (isActive) {
+        color = if (isActive || isSelectedForMerge) {
             MaterialTheme.colorScheme.surfaceContainerHigh
         } else {
             MaterialTheme.colorScheme.surface
@@ -360,10 +649,18 @@ private fun RecordingItemCard(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                // Play/Pause Circle Button (48dp touch target)
+                if (isMergeMode) {
+                    Checkbox(
+                        checked = isSelectedForMerge,
+                        onCheckedChange = { onToggleMergeSelect() },
+                        modifier = Modifier.testTag("merge_checkbox_${recording.id}"),
+                    )
+                }
+
+                // Cover Art or Play/Pause Circle Button (48dp touch target)
                 Surface(
-                    onClick = onPlayToggle,
-                    shape = CircleShape,
+                    onClick = if (isMergeMode) onToggleMergeSelect else onPlayToggle,
+                    shape = if (coverFile != null) RoundedCornerShape(12.dp) else CircleShape,
                     color = if (isPlaying) {
                         MaterialTheme.colorScheme.secondary
                     } else {
@@ -374,16 +671,41 @@ private fun RecordingItemCard(
                         .testTag("play_recording_${recording.id}"),
                 ) {
                     Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                            contentDescription = if (isPlaying) "বিরতি" else "প্লে করুন",
-                            tint = if (isPlaying) {
-                                MaterialTheme.colorScheme.onSecondary
-                            } else {
-                                MaterialTheme.colorScheme.onSecondaryContainer
-                            },
-                            modifier = Modifier.size(26.dp),
-                        )
+                        if (coverFile != null) {
+                            AsyncImage(
+                                model = coverFile,
+                                contentDescription = recording.title,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .clip(RoundedCornerShape(12.dp)),
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(28.dp)
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.background.copy(alpha = 0.65f)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                    contentDescription = if (isPlaying) "বিরতি" else "প্লে করুন",
+                                    tint = MaterialTheme.colorScheme.secondary,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        } else {
+                            Icon(
+                                imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                contentDescription = if (isPlaying) "বিরতি" else "প্লে করুন",
+                                tint = if (isPlaying) {
+                                    MaterialTheme.colorScheme.onSecondary
+                                } else {
+                                    MaterialTheme.colorScheme.onSecondaryContainer
+                                },
+                                modifier = Modifier.size(26.dp),
+                            )
+                        }
                     }
                 }
 
@@ -397,6 +719,16 @@ private fun RecordingItemCard(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
+                    if (recording.artist.isNotBlank()) {
+                        Text(
+                            text = if (recording.album.isNotBlank()) "${recording.artist} • ${recording.album}"
+                            else recording.artist,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.tertiary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                     Spacer(modifier = Modifier.height(3.dp))
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -462,6 +794,21 @@ private fun RecordingItemCard(
                             text = { Text("ট্রিম ও এডিট") },
                             leadingIcon = { Icon(Icons.Rounded.ContentCut, null) },
                             onClick = { menuExpanded = false; onEdit() },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("ভাগ করুন (Split)") },
+                            leadingIcon = { Icon(Icons.Rounded.CallSplit, null) },
+                            onClick = { menuExpanded = false; onSplitClick() },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("ট্যাগ ও কভার আর্ট (ID3)") },
+                            leadingIcon = { Icon(Icons.Rounded.Album, null) },
+                            onClick = { menuExpanded = false; onId3Click() },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("রিংটোন / অ্যালার্ম সেট") },
+                            leadingIcon = { Icon(Icons.Rounded.MusicNote, null) },
+                            onClick = { menuExpanded = false; onRingtoneClick() },
                         )
                         DropdownMenuItem(
                             text = { Text("Music ফোল্ডারে ডাউনলোড") },

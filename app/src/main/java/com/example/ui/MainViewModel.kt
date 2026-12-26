@@ -11,10 +11,14 @@ import com.example.audio.AudioCaptureService
 import com.example.audio.CaptureSnapshot
 import com.example.audio.CaptureSource
 import com.example.audio.ConversionState
+import com.example.audio.Id3TagWriter
 import com.example.audio.PlaybackState
+import com.example.audio.RingtoneHelper
+import com.example.audio.SystemToneType
 import com.example.data.local.RecordingEntity
 import com.example.data.preferences.AudioSettings
 import com.example.data.preferences.ThemePreference
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -24,6 +28,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
 
 data class PickedLocalFile(
     val uri: Uri,
@@ -36,6 +42,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val settingsStore = container.settingsStore
     val playerController = container.playerController
     private val converter = container.localFileConverter
+    private val toolsEngine = container.toolsEngine
 
     val settings: StateFlow<AudioSettings> = settingsStore.settingsFlow.stateIn(
         scope = viewModelScope,
@@ -49,6 +56,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _selectedSource = MutableStateFlow(CaptureSource.INTERNAL)
     val selectedSource: StateFlow<CaptureSource> = _selectedSource.asStateFlow()
+
+    private val _sleepTimerMinutes = MutableStateFlow(0)
+    val sleepTimerMinutes: StateFlow<Int> = _sleepTimerMinutes.asStateFlow()
+
+    private val _isMergeMode = MutableStateFlow(false)
+    val isMergeMode: StateFlow<Boolean> = _isMergeMode.asStateFlow()
+
+    private val _selectedForMergeIds = MutableStateFlow<Set<Long>>(emptySet())
+    val selectedForMergeIds: StateFlow<Set<Long>> = _selectedForMergeIds.asStateFlow()
+
+    private val _toolBusyMessage = MutableStateFlow<String?>(null)
+    val toolBusyMessage: StateFlow<String?> = _toolBusyMessage.asStateFlow()
+
+    private val _toolProgress = MutableStateFlow(0f)
+    val toolProgress: StateFlow<Float> = _toolProgress.asStateFlow()
 
     private val _searchQuery = MutableStateFlow("")
     val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
@@ -109,6 +131,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _selectedSource.value = source
     }
 
+    fun setSleepTimerMinutes(minutes: Int) {
+        val clamped = minutes.coerceAtLeast(0)
+        _sleepTimerMinutes.value = clamped
+        AudioCaptureService.setAutoStopDuration(clamped * 60_000L)
+        if (clamped > 0) {
+            _toastEvents.tryEmit("অটো-স্টপ টাইমার: $clamped মিনিট সেট হয়েছে")
+        }
+    }
+
     fun updateSearchQuery(query: String) {
         _searchQuery.value = query
     }
@@ -137,6 +168,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             putExtra(AudioCaptureService.EXTRA_SKIP_SILENCE, s.skipSilence)
             putExtra(AudioCaptureService.EXTRA_BLOCK_SYSTEM_SOUNDS, s.blockSystemSounds)
             putExtra(AudioCaptureService.EXTRA_TITLE_PREFIX, titlePrefix)
+            putExtra(AudioCaptureService.EXTRA_AUTO_STOP_MS, _sleepTimerMinutes.value * 60_000L)
             putExtra(AudioCaptureService.EXTRA_RESULT_CODE, resultCode)
             if (projectionData != null) {
                 putExtra(AudioCaptureService.EXTRA_PROJECTION_DATA, projectionData)
@@ -248,6 +280,143 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun shareRecording(recording: RecordingEntity) {
         runCatching { repository.shareRecording(recording) }
             .onFailure { _toastEvents.tryEmit("শেয়ার করা যায়নি") }
+    }
+
+    // --- Merge & Split Tools ---
+    fun toggleMergeMode() {
+        val next = !_isMergeMode.value
+        _isMergeMode.value = next
+        if (!next) _selectedForMergeIds.value = emptySet()
+    }
+
+    fun toggleMergeSelection(recordingId: Long) {
+        val cur = _selectedForMergeIds.value.toMutableSet()
+        if (!cur.add(recordingId)) cur.remove(recordingId)
+        _selectedForMergeIds.value = cur
+    }
+
+    fun mergeSelectedRecordings(customTitle: String) {
+        val ids = _selectedForMergeIds.value
+        val items = recordings.value.filter { it.id in ids }
+        if (items.size < 2) {
+            _toastEvents.tryEmit("মার্জ করতে অন্তত ২টি অডিও নির্বাচন করুন")
+            return
+        }
+        val title = customTitle.trim().ifBlank { "Merged_${System.currentTimeMillis() % 10000}" }
+        val s = settings.value
+        playerController.stop()
+        _toolBusyMessage.value = "${items.size}টি অডিও মার্জ হচ্ছে..."
+        _toolProgress.value = 0.05f
+        viewModelScope.launch {
+            val res = toolsEngine.mergeRecordings(
+                items = items,
+                outputTitle = title,
+                bitrateKbps = s.bitrateKbps,
+                autoExport = s.autoExportToMusic,
+                onProgress = { _toolProgress.value = it },
+            )
+            _toolBusyMessage.value = null
+            _toolProgress.value = 0f
+            res.onSuccess { merged ->
+                _isMergeMode.value = false
+                _selectedForMergeIds.value = emptySet()
+                _toastEvents.tryEmit("সফলভাবে মার্জ হয়েছে: ${merged.title}")
+            }.onFailure { err ->
+                _toastEvents.tryEmit(err.localizedMessage ?: "মার্জ করা যায়নি")
+            }
+        }
+    }
+
+    fun splitRecordingEqualParts(recording: RecordingEntity, parts: Int) {
+        if (parts < 2 || recording.durationMs < parts * 400L) {
+            _toastEvents.tryEmit("অডিওটি $parts ভাগে ভাগ করার জন্য যথেষ্ট বড় নয়")
+            return
+        }
+        val step = recording.durationMs / parts
+        val splitPoints = (1 until parts).map { it * step }
+        val s = settings.value
+        playerController.stop()
+        _toolBusyMessage.value = "$parts ভাগে ভাগ করা হচ্ছে..."
+        _toolProgress.value = 0.05f
+        viewModelScope.launch {
+            val res = toolsEngine.splitRecording(
+                recording = recording,
+                splitPointsMs = splitPoints,
+                bitrateKbps = s.bitrateKbps,
+                autoExport = s.autoExportToMusic,
+                onProgress = { _toolProgress.value = it },
+            )
+            _toolBusyMessage.value = null
+            _toolProgress.value = 0f
+            res.onSuccess { created ->
+                _toastEvents.tryEmit("${created.size}টি নতুন MP3 অংশ তৈরি হয়েছে!")
+            }.onFailure { err ->
+                _toastEvents.tryEmit(err.localizedMessage ?: "স্প্লিট করা যায়নি")
+            }
+        }
+    }
+
+    // --- ID3 Tag & Cover Art Editor ---
+    fun saveId3Tags(
+        recording: RecordingEntity,
+        title: String,
+        artist: String,
+        album: String,
+        year: String,
+        coverArtUri: Uri?,
+    ) {
+        val app = getApplication<Application>()
+        _toolBusyMessage.value = "ID3 ট্যাগ ও কভার আর্ট সেভ হচ্ছে..."
+        _toolProgress.value = 0.5f
+        viewModelScope.launch {
+            val coverBytes = if (coverArtUri != null) {
+                Id3TagWriter.loadCoverArtJpeg(app, coverArtUri)
+            } else null
+
+            val coverPath = if (coverBytes != null) {
+                withContext(Dispatchers.IO) {
+                    val dir = File(app.filesDir, "covers").apply { mkdirs() }
+                    val file = File(dir, "cover_${recording.id}.jpg")
+                    file.writeBytes(coverBytes)
+                    file.absolutePath
+                }
+            } else recording.coverArtPath
+
+            val res = repository.updateMetadata(
+                recording = recording,
+                title = title,
+                artist = artist,
+                album = album,
+                year = year,
+                coverArtBytes = coverBytes,
+                coverArtPath = coverPath,
+            )
+            _toolBusyMessage.value = null
+            _toolProgress.value = 0f
+            res.onSuccess {
+                _toastEvents.tryEmit("ট্যাগ ও কভার আর্ট MP3 ফাইলে সেভ হয়েছে!")
+            }.onFailure { err ->
+                _toastEvents.tryEmit(err.localizedMessage ?: "ট্যাগ সেভ ব্যর্থ হয়েছে")
+            }
+        }
+    }
+
+    // --- Ringtone / Alarm / Notification ---
+    fun setAsSystemTone(recording: RecordingEntity, toneType: SystemToneType) {
+        val app = getApplication<Application>()
+        viewModelScope.launch {
+            val res = RingtoneHelper.setAsSystemTone(
+                context = app,
+                mp3File = File(recording.filePath),
+                title = recording.title,
+                toneType = toneType,
+            )
+            res.onSuccess { msg ->
+                _toastEvents.tryEmit(msg)
+            }.onFailure { err ->
+                _toastEvents.tryEmit(err.localizedMessage ?: "সেট করা যায়নি")
+            }
+        }
     }
 
     // Settings updates
