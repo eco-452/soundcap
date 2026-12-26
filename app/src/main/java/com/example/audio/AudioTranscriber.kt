@@ -18,6 +18,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import org.json.JSONArray
 import java.io.File
 
 private const val TAG = "AudioTranscriber"
@@ -147,6 +148,123 @@ class AudioTranscriber {
         } catch (e: Exception) {
             Log.e(TAG, "Transcription failed", e)
             Result.failure(Exception(e.localizedMessage ?: "ট্রান্সক্রিপশন সম্পন্ন করা যায়নি।"))
+        }
+    }
+
+    suspend fun summarizeAudio(
+        mp3File: File,
+        language: TranscriptLanguage,
+    ): Result<String> = withContext(Dispatchers.IO) {
+        if (!mp3File.exists() || mp3File.length() == 0L) {
+            return@withContext Result.failure(IllegalArgumentException("অডিও ফাইলটি পাওয়া যায়নি।"))
+        }
+        if (mp3File.length() > MAX_INLINE_AUDIO_BYTES) {
+            return@withContext Result.failure(
+                IllegalArgumentException("ফাইলটি খুব বড় (১৮ MB-এর বেশি)। আগে স্প্লিট করে নিন।"),
+            )
+        }
+        val langRule = when (language) {
+            TranscriptLanguage.ENGLISH -> "Write the summary in clean English."
+            TranscriptLanguage.BENGALI -> "Write the summary in clean, natural Bengali (বাংলা)."
+            TranscriptLanguage.AUTO -> "Write the summary in the same language spoken in the audio (prefer Bengali if Bengali is spoken)."
+        }
+        try {
+            val bytes = mp3File.readBytes()
+            val prompt = content {
+                inlineData(bytes, "audio/mpeg")
+                text(
+                    "$langRule Provide: 1) A short 2-3 sentence summary, 2) 3-5 bullet key takeaways, " +
+                        "and 3) any action items/decisions if mentioned. Keep formatting clean without markdown code blocks.",
+                )
+            }
+            val resultText = runWithFallback { model ->
+                model.generateContent(prompt).text.orEmpty().trim()
+            }
+            if (resultText.isBlank()) {
+                Result.failure(IllegalStateException("সারাংশ তৈরি করা যায়নি।"))
+            } else {
+                Result.success(resultText)
+            }
+        } catch (e: TimeoutCancellationException) {
+            Result.failure(Exception("সময় শেষ হয়েছে। আবার চেষ্টা করুন।"))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "Summary failed", e)
+            Result.failure(Exception(e.localizedMessage ?: "সারাংশ তৈরি করা যায়নি।"))
+        }
+    }
+
+    suspend fun generateSmartChapters(
+        mp3File: File,
+        durationMs: Long,
+        language: TranscriptLanguage,
+    ): Result<List<AudioMarker>> = withContext(Dispatchers.IO) {
+        if (!mp3File.exists() || mp3File.length() == 0L) {
+            return@withContext Result.failure(IllegalArgumentException("অডিও ফাইলটি পাওয়া যায়নি।"))
+        }
+        if (mp3File.length() > MAX_INLINE_AUDIO_BYTES) {
+            return@withContext Result.failure(
+                IllegalArgumentException("ফাইলটি খুব বড় (১৮ MB-এর বেশি)। আগে স্প্লিট করে নিন।"),
+            )
+        }
+        val langLabel = if (language == TranscriptLanguage.ENGLISH) "English" else "Bengali (বাংলা)"
+        try {
+            val bytes = mp3File.readBytes()
+            val durSec = (durationMs / 1000L).coerceAtLeast(1L)
+            val prompt = content {
+                inlineData(bytes, "audio/mpeg")
+                text(
+                    "Identify 3 to 8 logical chapter timestamps in this ${durSec}-second audio. " +
+                        "Write short chapter titles (2-5 words) in $langLabel. " +
+                        "Respond strictly with a raw JSON array only (no markdown fences, no commentary), " +
+                        "format: [{\"t\": 0, \"l\": \"Intro\"}, {\"t\": 15000, \"l\": \"Topic\"}] where t is milliseconds.",
+                )
+            }
+            val raw = runWithFallback { model ->
+                model.generateContent(prompt).text.orEmpty().trim()
+            }
+            val markers = parseChaptersJson(raw, durationMs)
+            if (markers.isEmpty()) {
+                Result.failure(IllegalStateException("চ্যাপ্টার শনাক্ত করা যায়নি।"))
+            } else {
+                Result.success(markers)
+            }
+        } catch (e: TimeoutCancellationException) {
+            Result.failure(Exception("সময় শেষ হয়েছে। আবার চেষ্টা করুন।"))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "Chapter generation failed", e)
+            Result.failure(Exception(e.localizedMessage ?: "অটো-চ্যাপ্টার তৈরি করা যায়নি।"))
+        }
+    }
+
+    companion object {
+        fun parseChaptersJson(raw: String, maxDurationMs: Long): List<AudioMarker> {
+            val trimmed = raw
+                .removePrefix("```json")
+                .removePrefix("```")
+                .removeSuffix("```")
+                .trim()
+            val start = trimmed.indexOf('[')
+            val end = trimmed.lastIndexOf(']')
+            if (start < 0 || end <= start) return emptyList()
+            val jsonSlice = trimmed.substring(start, end + 1)
+            return runCatching {
+                val arr = JSONArray(jsonSlice)
+                buildList {
+                    for (i in 0 until arr.length()) {
+                        val obj = arr.optJSONObject(i) ?: continue
+                        val t = obj.optLong("t", -1L)
+                        val l = obj.optString("l", "").trim()
+                        if (t >= 0L && l.isNotEmpty()) {
+                            val clamped = if (maxDurationMs > 0L) t.coerceIn(0L, maxDurationMs) else t
+                            add(AudioMarker(timestampMs = clamped, label = l.take(48)))
+                        }
+                    }
+                }.distinctBy { it.timestampMs }.sortedBy { it.timestampMs }
+            }.getOrDefault(emptyList())
         }
     }
 }

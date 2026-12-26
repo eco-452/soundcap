@@ -482,6 +482,100 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         )
     }
 
+    // --- Pro Dynamics Mastering & BGM Mixer ---
+    fun setHighPass80Hz(enabled: Boolean) {
+        val cur = _state.value
+        _state.value = cur.copy(fxOptions = cur.fxOptions.copy(highPass80Hz = enabled))
+    }
+
+    fun setCompressorEnabled(enabled: Boolean) {
+        val cur = _state.value
+        _state.value = cur.copy(fxOptions = cur.fxOptions.copy(compressorEnabled = enabled))
+    }
+
+    fun setCompressorAmount(amount: Float) {
+        val cur = _state.value
+        _state.value = cur.copy(fxOptions = cur.fxOptions.copy(compressorAmount = amount.coerceIn(0.1f, 1.0f)))
+    }
+
+    fun setBroadcastLimiter(enabled: Boolean) {
+        val cur = _state.value
+        _state.value = cur.copy(fxOptions = cur.fxOptions.copy(broadcastLimiter = enabled))
+    }
+
+    fun applyBroadcastMasterPreset() {
+        val cur = _state.value
+        _state.value = cur.copy(
+            fxOptions = cur.fxOptions.copy(
+                normalizeEnabled = true,
+                highPass80Hz = true,
+                compressorEnabled = true,
+                compressorAmount = 0.58f,
+                broadcastLimiter = true,
+                eqBandsDb = EqPreset.PODCAST_PRO.bandsDb,
+            ),
+            eqPresetId = EqPreset.PODCAST_PRO.id,
+            activeVoiceChangerId = VoiceChangerPreset.NONE.id,
+        )
+        _events.tryEmit("পডকাস্ট প্রো মাস্টারিং চালু হয়েছে!")
+    }
+
+    fun setBgmTrack(uriString: String, title: String) {
+        val cur = _state.value
+        _state.value = cur.copy(
+            fxOptions = cur.fxOptions.copy(
+                bgmUriString = uriString,
+                bgmTitle = title.ifBlank { "ব্যাকগ্রাউন্ড মিউজিক" },
+            ),
+        )
+        _events.tryEmit("BGM যুক্ত হয়েছে: $title")
+    }
+
+    fun clearBgmTrack() {
+        val cur = _state.value
+        _state.value = cur.copy(
+            fxOptions = cur.fxOptions.copy(bgmUriString = null, bgmTitle = ""),
+        )
+    }
+
+    fun setBgmVolume(volume: Float) {
+        val cur = _state.value
+        _state.value = cur.copy(fxOptions = cur.fxOptions.copy(bgmVolume = volume.coerceIn(0.05f, 0.60f)))
+    }
+
+    fun setBgmAutoDuck(enabled: Boolean) {
+        val cur = _state.value
+        _state.value = cur.copy(fxOptions = cur.fxOptions.copy(bgmAutoDuck = enabled))
+    }
+
+    // --- A-B Loop & Studio Transport ---
+    fun setLoopStart(ms: Long) {
+        val cur = _state.value
+        val s = ms.coerceIn(0L, cur.durationMs)
+        playerController.setLoopRange(s, playbackState.value.loopEndMs)
+    }
+
+    fun setLoopEnd(ms: Long) {
+        val cur = _state.value
+        val e = ms.coerceIn(0L, cur.durationMs)
+        val a = playbackState.value.loopStartMs ?: 0L
+        playerController.setLoopRange(a, e)
+    }
+
+    fun clearLoop() {
+        playerController.clearLoop()
+    }
+
+    fun skipPreviewBy(deltaMs: Long) {
+        val curPos = playbackState.value.positionMs.toLong()
+        val target = (curPos + deltaMs).coerceIn(0L, _state.value.durationMs)
+        playerController.seekTo(target.toInt())
+    }
+
+    fun cyclePreviewSpeed() {
+        playerController.cycleSpeed()
+    }
+
     fun addMarkerAtPlayhead(playheadMs: Long, label: String = "") {
         val cur = _state.value
         val rec = cur.recording ?: return
@@ -593,6 +687,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 autoExport = autoExport,
                 fxOptions = cur.fxOptions,
                 analyzed = cur.analyzed,
+                context = getApplication(),
                 onProgress = { prog ->
                     _state.value = _state.value.copy(saveProgress = prog)
                 },

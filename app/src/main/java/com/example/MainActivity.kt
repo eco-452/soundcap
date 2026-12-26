@@ -516,6 +516,8 @@ private fun SoundCapRoot(
                                 onSetFolder = mainVm::setRecordingFolder,
                                 onOpenTranscript = mainVm::openTranscriptDialog,
                                 onStartTranscribe = mainVm::transcribeRecording,
+                                onSummarize = mainVm::summarizeRecording,
+                                onGenerateChapters = mainVm::generateSmartChapters,
                                 onDismissTranscript = mainVm::clearTranscriptState,
                                 onCopyTranscriptToast = mainVm::notifyCopiedTranscript,
                                 onConvertFormat = mainVm::convertFormat,
@@ -634,6 +636,20 @@ private fun SoundCapRoot(
                                         autoExport = settings.autoExportToMusic,
                                     )
                                 },
+                                onApplyBroadcastPreset = editorVm::applyBroadcastMasterPreset,
+                                onHighPassChange = editorVm::setHighPass80Hz,
+                                onCompressorChange = editorVm::setCompressorEnabled,
+                                onCompressorAmountChange = editorVm::setCompressorAmount,
+                                onLimiterChange = editorVm::setBroadcastLimiter,
+                                onSetBgmTrack = editorVm::setBgmTrack,
+                                onClearBgmTrack = editorVm::clearBgmTrack,
+                                onBgmVolumeChange = editorVm::setBgmVolume,
+                                onBgmAutoDuckChange = editorVm::setBgmAutoDuck,
+                                onSetLoopStart = editorVm::setLoopStart,
+                                onSetLoopEnd = editorVm::setLoopEnd,
+                                onClearLoop = editorVm::clearLoop,
+                                onSkipPreviewBy = editorVm::skipPreviewBy,
+                                onCyclePreviewSpeed = editorVm::cyclePreviewSpeed,
                             )
                         }
                     }

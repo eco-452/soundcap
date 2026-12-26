@@ -36,6 +36,8 @@ data class PlaybackState(
     val queueSize: Int = 0,
     val hasNext: Boolean = false,
     val hasPrevious: Boolean = false,
+    val loopStartMs: Long? = null,
+    val loopEndMs: Long? = null,
     val errorBn: String? = null,
 )
 
@@ -254,10 +256,30 @@ class AudioPlayerController(private val context: Context) {
             1.0f -> 1.25f
             1.25f -> 1.5f
             1.5f -> 2.0f
+            2.0f -> 0.75f
             else -> 1.0f
         }
-        _state.value = _state.value.copy(speed = nextSpeed)
-        mediaPlayer?.let { applySpeed(it, nextSpeed) }
+        setSpeed(nextSpeed)
+    }
+
+    fun setSpeed(speed: Float) {
+        val clamped = speed.coerceIn(0.5f, 2.0f)
+        _state.value = _state.value.copy(speed = clamped)
+        mediaPlayer?.let { applySpeed(it, clamped) }
+    }
+
+    fun setLoopRange(startMs: Long?, endMs: Long?) {
+        val s = startMs?.coerceAtLeast(0L)
+        val e = endMs?.coerceAtLeast(0L)
+        if (s != null && e != null && e <= s + 200L) {
+            _state.value = _state.value.copy(loopStartMs = s, loopEndMs = null)
+        } else {
+            _state.value = _state.value.copy(loopStartMs = s, loopEndMs = e)
+        }
+    }
+
+    fun clearLoop() {
+        _state.value = _state.value.copy(loopStartMs = null, loopEndMs = null)
     }
 
     private fun applySpeed(player: MediaPlayer, speed: Float) {
@@ -295,6 +317,14 @@ class AudioPlayerController(private val context: Context) {
                 val mp = mediaPlayer ?: break
                 var pos = mp.currentPosition
                 val posMs = pos.toLong()
+
+                // A-B Loop support for precision review / language & music practice
+                val loopA = _state.value.loopStartMs
+                val loopB = _state.value.loopEndMs
+                if (loopA != null && loopB != null && loopB > loopA + 200L && posMs >= loopB) {
+                    pos = loopA.toInt()
+                    runCatching { mp.seekTo(pos) }
+                }
 
                 // Auto-skip excluded trim/cut segments during editor preview
                 if (previewCutRegions.isNotEmpty() || previewTrimStartMs > 0L || previewTrimEndMs < Long.MAX_VALUE) {

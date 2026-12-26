@@ -1,5 +1,9 @@
 package com.example.ui.screens
 
+import android.net.Uri
+import android.provider.OpenableColumns
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -65,6 +69,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -73,7 +78,10 @@ import com.example.audio.PlaybackState
 import com.example.audio.VoiceChangerPreset
 import com.example.ui.EditorUiState
 import com.example.ui.components.EditorFxSection
+import com.example.ui.components.ProMasteringAndBgmCard
+import com.example.ui.components.StudioLoudnessMeterStrip
 import com.example.ui.components.StudioPillBadge
+import com.example.ui.components.StudioTransportControls
 import com.example.ui.components.ZoomableWaveformEditor
 import com.example.util.Formatters
 
@@ -116,8 +124,34 @@ fun EditorScreen(
     onAddMarker: (Long) -> Unit = {},
     onDeleteMarker: (Int) -> Unit = {},
     onSplitByMarkers: () -> Unit = {},
+    onApplyBroadcastPreset: () -> Unit = {},
+    onHighPassChange: (Boolean) -> Unit = {},
+    onCompressorChange: (Boolean) -> Unit = {},
+    onCompressorAmountChange: (Float) -> Unit = {},
+    onLimiterChange: (Boolean) -> Unit = {},
+    onSetBgmTrack: (String, String) -> Unit = { _, _ -> },
+    onClearBgmTrack: () -> Unit = {},
+    onBgmVolumeChange: (Float) -> Unit = {},
+    onBgmAutoDuckChange: (Boolean) -> Unit = {},
+    onSetLoopStart: (Long) -> Unit = {},
+    onSetLoopEnd: (Long) -> Unit = {},
+    onClearLoop: () -> Unit = {},
+    onSkipPreviewBy: (Long) -> Unit = {},
+    onCyclePreviewSpeed: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
+    val context = LocalContext.current
+    val bgmPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri: Uri? ->
+        if (uri != null) {
+            val title = runCatching {
+                context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                    ?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
+            }.getOrNull()?.substringBeforeLast('.') ?: "ব্যাকগ্রাউন্ড মিউজিক"
+            onSetBgmTrack(uri.toString(), title)
+        }
+    }
     var showSaveDialog by remember { mutableStateOf(false) }
     var saveAsCopy by remember { mutableStateOf(true) }
     var exportTitle by remember(state.recording?.title) {
@@ -293,6 +327,11 @@ fun EditorScreen(
                                 borderColor = MaterialTheme.colorScheme.secondary.copy(alpha = 0.45f),
                             )
                         }
+
+                        Spacer(modifier = Modifier.height(10.dp))
+
+                        // Broadcast Loudness Diagnostics Strip (Peak, RMS, Est. LUFS, Silence %)
+                        StudioLoudnessMeterStrip(stats = analyzed.stats)
 
                         Spacer(modifier = Modifier.height(10.dp))
 
@@ -476,6 +515,22 @@ fun EditorScreen(
                                 )
                             }
                         }
+
+                        Spacer(modifier = Modifier.height(10.dp))
+
+                        // Precision Transport Controls (-5s / +5s / A-B Loop / Speed)
+                        StudioTransportControls(
+                            playheadMs = playheadMs,
+                            loopStartMs = playbackState.loopStartMs,
+                            loopEndMs = playbackState.loopEndMs,
+                            speed = playbackState.speed,
+                            onSkipBack = { onSkipPreviewBy(-5000L) },
+                            onSkipForward = { onSkipPreviewBy(5000L) },
+                            onSetLoopA = { onSetLoopStart(playheadMs) },
+                            onSetLoopB = { onSetLoopEnd(playheadMs) },
+                            onClearLoop = onClearLoop,
+                            onCycleSpeed = onCyclePreviewSpeed,
+                        )
 
                         Spacer(modifier = Modifier.height(16.dp))
 
@@ -810,6 +865,22 @@ fun EditorScreen(
                             onPitchChange = onPitchChange,
                             onResetFx = onResetFx,
                             onSplitAtPlayhead = { onSplitAtPlayhead(playheadMs) },
+                        )
+
+                        Spacer(modifier = Modifier.height(12.dp))
+
+                        // Pro Broadcast Dynamics (80Hz HPF, Compressor, Limiter) + BGM Auto-Ducking Mixer
+                        ProMasteringAndBgmCard(
+                            fxOptions = state.fxOptions,
+                            onApplyBroadcastPreset = onApplyBroadcastPreset,
+                            onHighPassChange = onHighPassChange,
+                            onCompressorChange = onCompressorChange,
+                            onCompressorAmountChange = onCompressorAmountChange,
+                            onLimiterChange = onLimiterChange,
+                            onPickBgm = { bgmPickerLauncher.launch(arrayOf("audio/*")) },
+                            onClearBgm = onClearBgmTrack,
+                            onBgmVolumeChange = onBgmVolumeChange,
+                            onBgmAutoDuckChange = onBgmAutoDuckChange,
                         )
 
                         Spacer(modifier = Modifier.height(22.dp))

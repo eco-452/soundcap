@@ -53,19 +53,25 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.content.FileProvider
 import com.example.audio.AudioMarker
 import com.example.audio.AudioMarkerCodec
 import com.example.audio.ExportAudioFormat
 import com.example.audio.RecordingFolders
+import com.example.audio.SubtitleExportFormat
+import com.example.audio.SubtitleExporter
 import com.example.audio.TranscriptLanguage
 import com.example.data.local.RecordingEntity
 import com.example.ui.TranscriptDialogState
 import com.example.util.Formatters
+import java.io.File
 
 @Composable
 fun TranscriptDialog(
     state: TranscriptDialogState,
     onStartTranscribe: (RecordingEntity, TranscriptLanguage) -> Unit,
+    onSummarize: (RecordingEntity, TranscriptLanguage) -> Unit = { _, _ -> },
+    onGenerateChapters: (RecordingEntity, TranscriptLanguage) -> Unit = { _, _ -> },
     onDismiss: () -> Unit,
     onCopyToast: () -> Unit,
 ) {
@@ -202,6 +208,94 @@ fun TranscriptDialog(
                             Icon(Icons.Rounded.Share, null, Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(6.dp))
                             Text("শেয়ার")
+                        }
+                    }
+                }
+
+                // Pro AI Summary & Auto-Chapter Markers
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedButton(
+                        onClick = { onSummarize(target, selectedLang) },
+                        enabled = !state.isLoading && !state.isSummarizing && !state.isGeneratingChapters,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("transcript_summary_button"),
+                    ) {
+                        Text(if (state.isSummarizing) "সারাংশ হচ্ছে..." else "AI সারাংশ")
+                    }
+                    OutlinedButton(
+                        onClick = { onGenerateChapters(target, selectedLang) },
+                        enabled = !state.isLoading && !state.isSummarizing && !state.isGeneratingChapters,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("transcript_chapters_button"),
+                    ) {
+                        Text(if (state.isGeneratingChapters) "চ্যাপ্টার হচ্ছে..." else "অটো-চ্যাপ্টার")
+                    }
+                }
+
+                if (state.chapterCountCreated > 0) {
+                    Text(
+                        text = "✓ ${state.chapterCountCreated}টি চ্যাপ্টার মার্কার রেকর্ডিংয়ে সেভ হয়েছে!",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.secondary,
+                    )
+                }
+
+                if (state.summaryText.isNotBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(modifier = Modifier.padding(10.dp)) {
+                            Text(
+                                text = "AI সারাংশ ও মূল পয়েন্ট",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = state.summaryText,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            )
+                        }
+                    }
+                }
+
+                // Export as real .srt, .vtt, or .txt via FileProvider
+                val markers = remember(target.markersJson) { AudioMarkerCodec.decode(target.markersJson) }
+                if (state.text.isNotBlank() || state.summaryText.isNotBlank() || markers.isNotEmpty()) {
+                    Text(
+                        text = "সাবটাইটেল / নোটস এক্সপোর্ট",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        SubtitleExportFormat.entries.forEach { fmt ->
+                            FilterChip(
+                                selected = false,
+                                onClick = {
+                                    shareSubtitleFile(
+                                        context = context,
+                                        recording = target,
+                                        format = fmt,
+                                        transcript = state.text,
+                                        summary = state.summaryText,
+                                    )
+                                },
+                                label = { Text(fmt.extension.uppercase()) },
+                                modifier = Modifier.testTag("export_subtitle_${fmt.extension}"),
+                            )
                         }
                     }
                 }
@@ -496,4 +590,52 @@ fun MarkersDialog(
             TextButton(onClick = onDismiss) { Text("বন্ধ করুন") }
         },
     )
+}
+
+private fun shareSubtitleFile(
+    context: Context,
+    recording: RecordingEntity,
+    format: SubtitleExportFormat,
+    transcript: String,
+    summary: String,
+) {
+    runCatching {
+        val markers = AudioMarkerCodec.decode(recording.markersJson)
+        val safeBase = recording.title
+            .trim()
+            .replace(Regex("[\\\\/:*?\"<>|]"), "_")
+            .take(36)
+            .ifBlank { "SoundCap" }
+        val fileName = "$safeBase.${format.extension}"
+        val content = when (format) {
+            SubtitleExportFormat.SRT -> {
+                val cues = SubtitleExporter.buildCues(transcript, markers, recording.durationMs)
+                SubtitleExporter.formatSrt(cues)
+            }
+            SubtitleExportFormat.VTT -> {
+                val cues = SubtitleExporter.buildCues(transcript, markers, recording.durationMs)
+                SubtitleExporter.formatVtt(cues)
+            }
+            SubtitleExportFormat.TXT -> {
+                SubtitleExporter.formatNotesTxt(
+                    title = recording.title,
+                    durationMs = recording.durationMs,
+                    markers = markers,
+                    transcript = transcript,
+                    summary = summary,
+                )
+            }
+        }
+        val dir = File(context.cacheDir, "temp").apply { mkdirs() }
+        val outFile = File(dir, fileName)
+        outFile.writeText(content, Charsets.UTF_8)
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", outFile)
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = format.mimeType
+            putExtra(Intent.EXTRA_STREAM, uri)
+            putExtra(Intent.EXTRA_SUBJECT, fileName)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        context.startActivity(Intent.createChooser(intent, "${format.labelBn} এক্সপোর্ট করুন"))
+    }
 }

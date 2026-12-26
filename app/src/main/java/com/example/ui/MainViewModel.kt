@@ -18,6 +18,8 @@ import com.example.audio.Id3TagWriter
 import com.example.audio.PlaybackState
 import com.example.audio.PlaylistItem
 import com.example.audio.RingtoneHelper
+import com.example.audio.SubtitleExportFormat
+import com.example.audio.SubtitleExporter
 import com.example.audio.SystemToneType
 import com.example.audio.TranscriptLanguage
 import com.example.data.local.RecordingEntity
@@ -45,6 +47,10 @@ data class TranscriptDialogState(
     val targetRecording: RecordingEntity? = null,
     val isLoading: Boolean = false,
     val text: String = "",
+    val summaryText: String = "",
+    val isSummarizing: Boolean = false,
+    val isGeneratingChapters: Boolean = false,
+    val chapterCountCreated: Int = 0,
     val errorBn: String? = null,
 )
 
@@ -596,6 +602,93 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun clearTranscriptState() {
         _transcriptState.value = TranscriptDialogState()
+    }
+
+    fun summarizeRecording(recording: RecordingEntity, language: TranscriptLanguage) {
+        _transcriptState.value = _transcriptState.value.copy(
+            isSummarizing = true,
+            errorBn = null,
+        )
+        viewModelScope.launch {
+            val res = transcriber.summarizeAudio(
+                mp3File = File(recording.filePath),
+                language = language,
+            )
+            res.onSuccess { summary ->
+                _transcriptState.value = _transcriptState.value.copy(
+                    isSummarizing = false,
+                    summaryText = summary,
+                )
+                _toastEvents.tryEmit("AI সারাংশ তৈরি হয়েছে!")
+            }.onFailure { err ->
+                _transcriptState.value = _transcriptState.value.copy(
+                    isSummarizing = false,
+                    errorBn = err.localizedMessage ?: "সারাংশ তৈরি করা যায়নি।",
+                )
+            }
+        }
+    }
+
+    fun generateSmartChapters(recording: RecordingEntity, language: TranscriptLanguage) {
+        _transcriptState.value = _transcriptState.value.copy(
+            isGeneratingChapters = true,
+            errorBn = null,
+        )
+        viewModelScope.launch {
+            val res = transcriber.generateSmartChapters(
+                mp3File = File(recording.filePath),
+                durationMs = recording.durationMs,
+                language = language,
+            )
+            res.onSuccess { markers ->
+                repository.updateMarkers(recording, markers)
+                _transcriptState.value = _transcriptState.value.copy(
+                    isGeneratingChapters = false,
+                    chapterCountCreated = markers.size,
+                )
+                _toastEvents.tryEmit("${markers.size}টি অটো-চ্যাপ্টার মার্কার সেভ হয়েছে!")
+            }.onFailure { err ->
+                _transcriptState.value = _transcriptState.value.copy(
+                    isGeneratingChapters = false,
+                    errorBn = err.localizedMessage ?: "অটো-চ্যাপ্টার তৈরি করা যায়নি।",
+                )
+            }
+        }
+    }
+
+    fun buildSubtitleExport(
+        recording: RecordingEntity,
+        format: SubtitleExportFormat,
+        transcript: String,
+        summary: String,
+    ): Pair<String, String> {
+        val markers = AudioMarkerCodec.decode(recording.markersJson)
+        val safeBase = recording.title
+            .trim()
+            .replace(Regex("[\\\\/:*?\"<>|]"), "_")
+            .take(36)
+            .ifBlank { "SoundCap" }
+        val fileName = "$safeBase.${format.extension}"
+        val content = when (format) {
+            SubtitleExportFormat.SRT -> {
+                val cues = SubtitleExporter.buildCues(transcript, markers, recording.durationMs)
+                SubtitleExporter.formatSrt(cues)
+            }
+            SubtitleExportFormat.VTT -> {
+                val cues = SubtitleExporter.buildCues(transcript, markers, recording.durationMs)
+                SubtitleExporter.formatVtt(cues)
+            }
+            SubtitleExportFormat.TXT -> {
+                SubtitleExporter.formatNotesTxt(
+                    title = recording.title,
+                    durationMs = recording.durationMs,
+                    markers = markers,
+                    transcript = transcript,
+                    summary = summary,
+                )
+            }
+        }
+        return fileName to content
     }
 
     fun notifyCopiedTranscript() {

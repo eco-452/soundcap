@@ -1,8 +1,10 @@
 package com.example.audio
 
+import android.content.Context
 import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
+import android.net.Uri
 import com.example.data.local.RecordingEntity
 import com.example.data.repository.RecordingRepository
 import kotlinx.coroutines.Dispatchers
@@ -40,6 +42,7 @@ data class AnalyzedAudio(
     val peaks: FloatArray,         // Normalized [0..1] peak amplitude per window for crisp waveform
     val rmsDb: FloatArray,         // RMS loudness in dBFS per window (e.g. -90..0)
     val speechScore: FloatArray,   // Real DSP vocal/speech probability score [0..1] per window
+    val stats: StudioAudioStats = computeStudioAudioStats(peaks, rmsDb),
 ) {
     fun mergeRanges(ranges: List<TimeRangeMs>): List<TimeRangeMs> {
         if (ranges.isEmpty()) return emptyList()
@@ -464,6 +467,7 @@ class AudioEditorEngine(
         autoExport: Boolean,
         fxOptions: EditorFxOptions = EditorFxOptions(),
         analyzed: AnalyzedAudio? = null,
+        context: Context? = null,
         onProgress: (Float) -> Unit = {},
     ): Result<RecordingEntity> = withContext(Dispatchers.IO) {
         val srcFile = File(original.filePath)
@@ -555,8 +559,11 @@ class AudioEditorEngine(
                 if (maxPeak > 0.015f) (0.94f / maxPeak).coerceIn(1.0f, 6.0f) else 1.0f
             } else 1.0f
 
-            val useSoftLimiter = fxOptions.normalizeEnabled || fxOptions.hasActiveEq
+            val useSoftLimiter = fxOptions.normalizeEnabled || fxOptions.hasActiveEq || fxOptions.broadcastLimiter
             var eqProcessor: FiveBandEqProcessor? = null
+            var dynamicsProcessor: ProDynamicsProcessor? = null
+            var bgmMixer: BackgroundMusicMixer? = null
+            var bgmLoaded = false
 
             val info = MediaCodec.BufferInfo()
             var inputDone = false
@@ -577,6 +584,7 @@ class AudioEditorEngine(
             var resamplePhase = 0.0
             var prevSampleFloats = FloatArray(channels)
             var curSampleFloats = FloatArray(channels)
+            val normFrame = FloatArray(channels.coerceAtLeast(2))
 
             val outChunk = ShortArray(4096)
             var outChunkPos = 0
@@ -595,11 +603,30 @@ class AudioEditorEngine(
                     }
                 }
 
+                var voicePeakAbs = 0f
+                for (c in 0 until channels) {
+                    val v = (rawFrame[c] / 32768f) * envGain
+                    normFrame[c] = v
+                    val a = abs(v)
+                    if (a > voicePeakAbs) voicePeakAbs = a
+                }
+
+                val dyn = dynamicsProcessor
+                val compGain = dyn?.computeFrameCompressorGain(normFrame) ?: 1f
+                val bgm = bgmMixer
+                val bgmGain = bgm?.advanceFrame(voicePeakAbs) ?: 0f
+
                 val eq = eqProcessor
                 for (c in 0 until channels) {
-                    var s = (rawFrame[c] / 32768f) * envGain
+                    var s = normFrame[c]
                     if (eq != null) {
                         s = eq.processSample(c, s)
+                    }
+                    if (dyn != null) {
+                        s = dyn.processChannel(c, s, compGain)
+                    }
+                    if (bgm != null) {
+                        s += bgm.nextSample(c) * bgmGain
                     }
                     if (useSoftLimiter && abs(s) > 0.88f) {
                         s = tanh(s * 1.05f).coerceIn(-0.99f, 0.99f)
@@ -610,6 +637,7 @@ class AudioEditorEngine(
                         .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
                         .toShort()
                 }
+                bgm?.stepCursor()
                 outFrames++
                 if (outChunkPos >= outChunk.size - channels) {
                     enc.encodeInterleaved(outChunk, outChunkPos)
@@ -671,6 +699,30 @@ class AudioEditorEngine(
                                 )
                                 if (fxOptions.hasActiveEq) {
                                     eqProcessor = FiveBandEqProcessor(sampleRate, channels, fxOptions.eqBandsDb)
+                                }
+                                if (fxOptions.hasProDynamics) {
+                                    dynamicsProcessor = ProDynamicsProcessor(
+                                        sampleRateHz = sampleRate,
+                                        channels = channels,
+                                        highPassEnabled = fxOptions.highPass80Hz,
+                                        compressorEnabled = fxOptions.compressorEnabled,
+                                        compressorAmount = fxOptions.compressorAmount,
+                                        limiterEnabled = fxOptions.broadcastLimiter,
+                                    )
+                                }
+                                if (!bgmLoaded && fxOptions.hasBgm && context != null) {
+                                    bgmLoaded = true
+                                    val bgmUri = runCatching { Uri.parse(fxOptions.bgmUriString) }.getOrNull()
+                                    if (bgmUri != null) {
+                                        bgmMixer = BackgroundMusicMixer.loadFromUri(
+                                            context = context,
+                                            uri = bgmUri,
+                                            targetSampleRateHz = sampleRate,
+                                            targetChannels = channels,
+                                            baseVolume = fxOptions.bgmVolume,
+                                            autoDuck = fxOptions.bgmAutoDuck,
+                                        )
+                                    }
                                 }
                             }
 

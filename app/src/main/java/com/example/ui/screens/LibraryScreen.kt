@@ -133,6 +133,8 @@ fun LibraryScreen(
     onSetFolder: (RecordingEntity, String) -> Unit = { _, _ -> },
     onOpenTranscript: (RecordingEntity) -> Unit = {},
     onStartTranscribe: (RecordingEntity, TranscriptLanguage) -> Unit = { _, _ -> },
+    onSummarize: (RecordingEntity, TranscriptLanguage) -> Unit = { _, _ -> },
+    onGenerateChapters: (RecordingEntity, TranscriptLanguage) -> Unit = { _, _ -> },
     onDismissTranscript: () -> Unit = {},
     onCopyTranscriptToast: () -> Unit = {},
     onConvertFormat: (RecordingEntity, ExportAudioFormat) -> Unit = { _, _ -> },
@@ -659,11 +661,13 @@ fun LibraryScreen(
         )
     }
 
-    // AI Transcription Dialog
+    // AI Transcription, Summary, Chapters & SRT/VTT Export Dialog
     if (transcriptState.targetRecording != null) {
         TranscriptDialog(
             state = transcriptState,
             onStartTranscribe = onStartTranscribe,
+            onSummarize = onSummarize,
+            onGenerateChapters = onGenerateChapters,
             onDismiss = onDismissTranscript,
             onCopyToast = onCopyTranscriptToast,
         )

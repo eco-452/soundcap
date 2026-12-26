@@ -41,13 +41,28 @@ data class EditorFxOptions(
     val eqBandsDb: List<Float> = listOf(0f, 0f, 0f, 0f, 0f),
     val speedMultiplier: Float = 1.0f, // 0.5x .. 2.0x
     val pitchSemitones: Float = 0f,    // -6 .. +6 semitones
+    // Pro Broadcast Dynamics
+    val highPass80Hz: Boolean = false,
+    val compressorEnabled: Boolean = false,
+    val compressorAmount: Float = 0.5f,
+    val broadcastLimiter: Boolean = false,
+    // Dual-Track Background Music Overlay + Auto-Ducking
+    val bgmUriString: String? = null,
+    val bgmTitle: String = "",
+    val bgmVolume: Float = 0.22f,
+    val bgmAutoDuck: Boolean = true,
 ) {
     val hasActiveEq: Boolean get() = eqBandsDb.any { kotlin.math.abs(it) > 0.15f }
     val hasSpeedOrPitch: Boolean
         get() = kotlin.math.abs(speedMultiplier - 1.0f) > 0.02f ||
             kotlin.math.abs(pitchSemitones) > 0.15f
+    val hasProDynamics: Boolean
+        get() = highPass80Hz || compressorEnabled || broadcastLimiter
+    val hasBgm: Boolean
+        get() = !bgmUriString.isNullOrBlank()
     val hasAnyEffect: Boolean
-        get() = normalizeEnabled || fadeInMs > 0L || fadeOutMs > 0L || hasActiveEq || hasSpeedOrPitch
+        get() = normalizeEnabled || fadeInMs > 0L || fadeOutMs > 0L ||
+            hasActiveEq || hasSpeedOrPitch || hasProDynamics || hasBgm
 }
 
 /**
