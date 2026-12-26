@@ -8,6 +8,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -150,13 +151,13 @@ fun TranscriptDialog(
                 if (state.errorBn != null) {
                     Surface(
                         shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.primaryContainer,
+                        color = MaterialTheme.colorScheme.errorContainer,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Text(
                             text = state.errorBn,
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
                             modifier = Modifier.padding(10.dp),
                         )
                     }
@@ -220,20 +221,34 @@ fun TranscriptDialog(
                     OutlinedButton(
                         onClick = { onSummarize(target, selectedLang) },
                         enabled = !state.isLoading && !state.isSummarizing && !state.isGeneratingChapters,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
                         modifier = Modifier
                             .weight(1f)
+                            .heightIn(min = 48.dp)
                             .testTag("transcript_summary_button"),
                     ) {
-                        Text(if (state.isSummarizing) "সারাংশ হচ্ছে..." else "AI সারাংশ")
+                        Text(
+                            text = if (state.isSummarizing) "সারাংশ হচ্ছে..." else "AI সারাংশ",
+                            style = MaterialTheme.typography.labelMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                     OutlinedButton(
                         onClick = { onGenerateChapters(target, selectedLang) },
                         enabled = !state.isLoading && !state.isSummarizing && !state.isGeneratingChapters,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
                         modifier = Modifier
                             .weight(1f)
+                            .heightIn(min = 48.dp)
                             .testTag("transcript_chapters_button"),
                     ) {
-                        Text(if (state.isGeneratingChapters) "চ্যাপ্টার হচ্ছে..." else "অটো-চ্যাপ্টার")
+                        Text(
+                            text = if (state.isGeneratingChapters) "চ্যাপ্টার..." else "অটো-চ্যাপ্টার",
+                            style = MaterialTheme.typography.labelMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                 }
 

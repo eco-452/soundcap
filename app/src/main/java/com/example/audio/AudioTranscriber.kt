@@ -2,6 +2,7 @@ package com.example.audio
 
 import android.util.Log
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
 import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
 import com.google.firebase.ai.type.QuotaExceededException
@@ -83,7 +84,26 @@ class AudioTranscriber {
         return false
     }
 
+    private fun isFirebaseInitialized(): Boolean =
+        runCatching { FirebaseApp.getInstance() }.isSuccess
+
+    private fun formatAiError(e: Exception, fallbackBn: String): String {
+        val raw = e.message.orEmpty()
+        return when {
+            "Default FirebaseApp is not initialized" in raw ->
+                "এই APK-তে Firebase কনফিগ (app/google-services.json) যুক্ত নেই। AI Studio থেকে app/google-services.json ফাইলটি GitHub রিপোর app/ ফোল্ডারে যোগ করে আবার APK বিল্ড করুন।"
+            "app check" in raw.lowercase() || "403" in raw ->
+                "Firebase App Check যাচাই ব্যর্থ হয়েছে। AI Studio প্রিভিউ থেকে চালান অথবা Firebase Console-এ এই বিল্ডের App Check টোকেন নিবন্ধন করুন।"
+            else -> e.localizedMessage ?: fallbackBn
+        }
+    }
+
     private suspend fun <T> runWithFallback(block: suspend (GenerativeModel) -> T): T {
+        if (!isFirebaseInitialized()) {
+            throw IllegalStateException(
+                "Default FirebaseApp is not initialized",
+            )
+        }
         try {
             return withTimeout(PRIMARY_TIMEOUT_MS) { block(primaryModel) }
         } catch (e: TimeoutCancellationException) {
@@ -147,7 +167,7 @@ class AudioTranscriber {
             throw e
         } catch (e: Exception) {
             Log.e(TAG, "Transcription failed", e)
-            Result.failure(Exception(e.localizedMessage ?: "ট্রান্সক্রিপশন সম্পন্ন করা যায়নি।"))
+            Result.failure(Exception(formatAiError(e, "ট্রান্সক্রিপশন সম্পন্ন করা যায়নি।")))
         }
     }
 
@@ -191,7 +211,7 @@ class AudioTranscriber {
             throw e
         } catch (e: Exception) {
             Log.e(TAG, "Summary failed", e)
-            Result.failure(Exception(e.localizedMessage ?: "সারাংশ তৈরি করা যায়নি।"))
+            Result.failure(Exception(formatAiError(e, "সারাংশ তৈরি করা যায়নি।")))
         }
     }
 
@@ -236,7 +256,7 @@ class AudioTranscriber {
             throw e
         } catch (e: Exception) {
             Log.e(TAG, "Chapter generation failed", e)
-            Result.failure(Exception(e.localizedMessage ?: "অটো-চ্যাপ্টার তৈরি করা যায়নি।"))
+            Result.failure(Exception(formatAiError(e, "অটো-চ্যাপ্টার তৈরি করা যায়নি।")))
         }
     }
 

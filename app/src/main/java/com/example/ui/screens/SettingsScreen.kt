@@ -1,5 +1,8 @@
 package com.example.ui.screens
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -9,27 +12,42 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
+import com.example.BuildConfig
 import com.example.audio.CaptureSource
+import com.example.audio.getOrCreateDebugAppCheckToken
+import com.example.audio.saveDebugAppCheckToken
 import com.example.data.preferences.AudioSettings
 import com.example.data.preferences.ThemePreference
 
@@ -231,7 +249,101 @@ fun SettingsScreen(
                 }
             }
 
+            if (BuildConfig.DEBUG) {
+                DebugAppCheckTokenCard()
+            }
+
             Spacer(modifier = Modifier.height(20.dp))
+        }
+    }
+}
+
+@Composable
+private fun DebugAppCheckTokenCard() {
+    val context = LocalContext.current
+    var currentToken by remember { mutableStateOf(getOrCreateDebugAppCheckToken(context).orEmpty()) }
+    var customInput by remember { mutableStateOf("") }
+    var statusBn by remember { mutableStateOf<String?>(null) }
+
+    SettingsSectionCard(title = "AI ডিবাগ টোকেন (App Check)") {
+        Text(
+            text = "ফোনের APK-তে AI চালু করতে এই টোকেনটি কপি করে Firebase Console → App Check → Manage debug tokens → Add debug token-এর Value ঘরে পেস্ট করে Save করুন।",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        if (currentToken.isNotBlank()) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(
+                    text = currentToken,
+                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.padding(10.dp),
+                )
+            }
+            OutlinedButton(
+                onClick = {
+                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    cm.setPrimaryClip(ClipData.newPlainText("App Check Debug Token", currentToken))
+                    statusBn = "✓ টোকেন কপি হয়েছে! Firebase Console-এ পেস্ট করুন।"
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag("app_check_copy_token"),
+            ) {
+                Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("ডিবাগ টোকেন কপি করুন")
+            }
+        } else {
+            Text(
+                text = "এই বিল্ডে Firebase কনফিগ পাওয়া যায়নি।",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+            )
+        }
+
+        OutlinedTextField(
+            value = customInput,
+            onValueChange = {
+                customInput = it
+                statusBn = null
+            },
+            singleLine = true,
+            label = { Text("অথবা Firebase-এ Generate করা টোকেন দিন") },
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("app_check_token_input"),
+        )
+        Button(
+            onClick = {
+                if (saveDebugAppCheckToken(context, customInput)) {
+                    currentToken = customInput.trim()
+                    customInput = ""
+                    statusBn = "✓ সেভ হয়েছে! এখন অ্যাপটি পুরো বন্ধ করে আবার খুলুন।"
+                } else {
+                    statusBn = "সঠিক UUID টোকেন দিন (যেমন: 00000000-0000-4000-...)।"
+                }
+            },
+            enabled = customInput.isNotBlank(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .testTag("app_check_save_token"),
+        ) {
+            Text("টোকেন সেভ করুন")
+        }
+        statusBn?.let { msg ->
+            Text(
+                text = msg,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.secondary,
+            )
         }
     }
 }
