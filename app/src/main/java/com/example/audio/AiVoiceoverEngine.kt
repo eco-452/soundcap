@@ -2,6 +2,7 @@ package com.example.audio
 
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
@@ -91,6 +92,12 @@ data class VoiceoverVoice(
     val labelBn: String,
     val toneBn: String,
     val isFemale: Boolean,
+    val isCustom: Boolean = false,
+)
+
+data class VocalTagPreset(
+    val tag: String,
+    val labelBn: String,
 )
 
 object VoiceoverCatalog {
@@ -105,6 +112,15 @@ object VoiceoverCatalog {
         VoiceoverVoice("Erinome", "এরিনোমি", "পরিষ্কার / পেশাদার", isFemale = true),
         VoiceoverVoice("Achird", "আকিরড", "বন্ধুত্বপূর্ণ", isFemale = false),
         VoiceoverVoice("Gacrux", "গ্যাক্রাক্স", "পরিণত / ধীর", isFemale = true),
+    )
+
+    val VOCAL_TAGS: List<VocalTagPreset> = listOf(
+        VocalTagPreset("<short pause>", "বিরতি"),
+        VocalTagPreset("<long pause>", "লম্বা বিরতি"),
+        VocalTagPreset("<laugh>", "হাসি"),
+        VocalTagPreset("<sigh>", "দীর্ঘশ্বাস"),
+        VocalTagPreset("<whispers>", "ফিসফিস"),
+        VocalTagPreset("<excited>", "উত্তেজিত"),
     )
 
     fun defaultPrimary(): VoiceoverVoice = VOICES.first() // Charon
@@ -223,6 +239,7 @@ class AiVoiceoverEngine(private val context: Context) {
         language: VoiceoverLanguage,
         stylePrompt: String,
         bitrateKbps: Int,
+        applyBroadcastMastering: Boolean = true,
         onProgress: (Float, String) -> Unit,
     ): Result<GeneratedVoiceover> = withContext(Dispatchers.IO) {
         val cleanScript = script.trim()
@@ -238,30 +255,9 @@ class AiVoiceoverEngine(private val context: Context) {
         try {
             val sp1 = speakerOneName.trim().ifBlank { "বক্তা ১" }
             val sp2 = speakerTwoName.trim().ifBlank { "বক্তা ২" }
-
-            val speechConfig = if (scriptMode == VoiceoverScriptMode.PODCAST) {
-                SpeechConfig(
-                    multiSpeakerVoiceConfig = MultiSpeakerVoiceConfig(
-                        speakerVoiceConfigs = listOf(
-                            SpeakerVoiceConfig(speaker = sp1, voice = Voice(primaryVoice.id)),
-                            SpeakerVoiceConfig(speaker = sp2, voice = Voice(secondaryVoice.id)),
-                        ),
-                    ),
-                    languageCode = language.bcp47,
-                )
-            } else {
-                SpeechConfig(
-                    voice = Voice(primaryVoice.id),
-                    languageCode = language.bcp47,
-                )
-            }
-
-            val primaryModel = buildModel(modelTier.modelName, speechConfig)
-            val fallbackModel = if (modelTier == VoiceoverModelTier.PRO_HEAVY) {
-                buildModel(FALLBACK_TTS_MODEL, speechConfig)
-            } else {
-                null
-            }
+            val usesCustomVoiceInPodcast = scriptMode == VoiceoverScriptMode.PODCAST &&
+                (primaryVoice.isCustom || secondaryVoice.isCustom ||
+                    primaryVoice.id.startsWith("voice") || secondaryVoice.id.startsWith("voice"))
 
             val cleanStyle = stylePrompt.trim().take(240).ifBlank { VoiceoverStyle.NATURAL.stylePrompt }
             val decodedChunks = mutableListOf<DecodedWavPcm>()
@@ -274,29 +270,86 @@ class AiVoiceoverEngine(private val context: Context) {
                         IllegalArgumentException("সংলাপের লাইন পাওয়া যায়নি। যেমন:\n$sp1: নমস্কার!\n$sp2: কেমন আছেন?"),
                     )
                 }
-                val batchedTurns = batchDialogueTurns(turns, maxChars = 1600)
-                batchedTurns.forEachIndexed { idx, batch ->
-                    onProgress(
-                        0.1f + (idx.toFloat() / batchedTurns.size) * 0.65f,
-                        "পডকাস্ট সংলাপ তৈরি হচ্ছে (${idx + 1}/${batchedTurns.size})...",
-                    )
-                    val promptContent = content {
-                        batch.forEach { turn ->
+                if (usesCustomVoiceInPodcast) {
+                    // MultiSpeakerVoiceConfig accepts core prebuilt voices only; synthesize each
+                    // cloned/custom-voice turn individually and stitch seamlessly.
+                    val sp1Config = SpeechConfig(voice = Voice(primaryVoice.id), languageCode = language.bcp47)
+                    val sp2Config = SpeechConfig(voice = Voice(secondaryVoice.id), languageCode = language.bcp47)
+                    val sp1Primary = buildModel(modelTier.modelName, sp1Config)
+                    val sp1Fallback = if (modelTier == VoiceoverModelTier.PRO_HEAVY) buildModel(FALLBACK_TTS_MODEL, sp1Config) else null
+                    val sp2Primary = buildModel(modelTier.modelName, sp2Config)
+                    val sp2Fallback = if (modelTier == VoiceoverModelTier.PRO_HEAVY) buildModel(FALLBACK_TTS_MODEL, sp2Config) else null
+
+                    turns.forEachIndexed { idx, turn ->
+                        onProgress(
+                            0.1f + (idx.toFloat() / turns.size) * 0.65f,
+                            "ক্লোন কণ্ঠে সংলাপ তৈরি হচ্ছে (${idx + 1}/${turns.size})...",
+                        )
+                        val isFirst = turn.speaker == sp1
+                        val promptContent = content {
                             text(
                                 text = turn.text,
-                                speechMetadata = SpeechMetadata(speaker = turn.speaker, style = cleanStyle),
+                                speechMetadata = SpeechMetadata(speaker = null, style = cleanStyle),
                             )
                         }
+                        val (wavBytes, modelUsed) = synthesizeChunkWithFallback(
+                            primaryModel = if (isFirst) sp1Primary else sp2Primary,
+                            fallbackModel = if (isFirst) sp1Fallback else sp2Fallback,
+                            promptContent = promptContent,
+                        )
+                        lastModelUsed = modelUsed
+                        decodedChunks.add(WavToMp3Converter.parseWavPcm16(wavBytes))
                     }
-                    val (wavBytes, modelUsed) = synthesizeChunkWithFallback(
-                        primaryModel = primaryModel,
-                        fallbackModel = fallbackModel,
-                        promptContent = promptContent,
+                } else {
+                    val speechConfig = SpeechConfig(
+                        multiSpeakerVoiceConfig = MultiSpeakerVoiceConfig(
+                            speakerVoiceConfigs = listOf(
+                                SpeakerVoiceConfig(speaker = sp1, voice = Voice(primaryVoice.id)),
+                                SpeakerVoiceConfig(speaker = sp2, voice = Voice(secondaryVoice.id)),
+                            ),
+                        ),
+                        languageCode = language.bcp47,
                     )
-                    lastModelUsed = modelUsed
-                    decodedChunks.add(WavToMp3Converter.parseWavPcm16(wavBytes))
+                    val primaryModel = buildModel(modelTier.modelName, speechConfig)
+                    val fallbackModel = if (modelTier == VoiceoverModelTier.PRO_HEAVY) {
+                        buildModel(FALLBACK_TTS_MODEL, speechConfig)
+                    } else {
+                        null
+                    }
+                    val batchedTurns = batchDialogueTurns(turns, maxChars = 1600)
+                    batchedTurns.forEachIndexed { idx, batch ->
+                        onProgress(
+                            0.1f + (idx.toFloat() / batchedTurns.size) * 0.65f,
+                            "পডকাস্ট সংলাপ তৈরি হচ্ছে (${idx + 1}/${batchedTurns.size})...",
+                        )
+                        val promptContent = content {
+                            batch.forEach { turn ->
+                                text(
+                                    text = turn.text,
+                                    speechMetadata = SpeechMetadata(speaker = turn.speaker, style = cleanStyle),
+                                )
+                            }
+                        }
+                        val (wavBytes, modelUsed) = synthesizeChunkWithFallback(
+                            primaryModel = primaryModel,
+                            fallbackModel = fallbackModel,
+                            promptContent = promptContent,
+                        )
+                        lastModelUsed = modelUsed
+                        decodedChunks.add(WavToMp3Converter.parseWavPcm16(wavBytes))
+                    }
                 }
             } else {
+                val speechConfig = SpeechConfig(
+                    voice = Voice(primaryVoice.id),
+                    languageCode = language.bcp47,
+                )
+                val primaryModel = buildModel(modelTier.modelName, speechConfig)
+                val fallbackModel = if (modelTier == VoiceoverModelTier.PRO_HEAVY) {
+                    buildModel(FALLBACK_TTS_MODEL, speechConfig)
+                } else {
+                    null
+                }
                 val textChunks = WavToMp3Converter.splitScriptIntoChunks(cleanScript, maxChars = 1800)
                 textChunks.forEachIndexed { idx, chunkText ->
                     onProgress(
@@ -327,11 +380,17 @@ class AiVoiceoverEngine(private val context: Context) {
                 return@withContext Result.failure(IllegalStateException("অডিও তৈরি করা যায়নি। আবার চেষ্টা করুন।"))
             }
 
-            onProgress(0.85f, "উচ্চমানের MP3 এনকোড হচ্ছে...")
+            onProgress(
+                0.85f,
+                if (applyBroadcastMastering) "ব্রডকাস্ট মাস্টারিং ও MP3 এনকোড হচ্ছে..."
+                else "উচ্চমানের MP3 এনকোড হচ্ছে...",
+            )
             val durationMs = WavToMp3Converter.encodePcmChunksToMp3(
                 chunks = decodedChunks,
                 outputFile = outputFile,
                 bitrateKbps = bitrateKbps,
+                pauseMs = if (usesCustomVoiceInPodcast) 220 else 180,
+                applyBroadcastMastering = applyBroadcastMastering,
             )
             onProgress(1f, "সম্পন্ন!")
             Result.success(
@@ -540,6 +599,15 @@ class AiVoiceoverEngine(private val context: Context) {
             }.getOrDefault(false)
         }
     }
+
+    /** Opens Google AI Studio where users can create Gemini 3.8 TTS cloned voice IDs (`voice_...`). */
+    fun openVoiceCloneStudioInBrowser(): Boolean = runCatching {
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://aistudio.google.com")).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(intent)
+        true
+    }.getOrDefault(false)
 
     companion object {
         /**

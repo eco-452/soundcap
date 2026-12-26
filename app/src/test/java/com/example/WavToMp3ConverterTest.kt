@@ -131,4 +131,58 @@ class WavToMp3ConverterTest {
             tmpMp3.delete()
         }
     }
+
+    @Test
+    fun masterChunksForBroadcast_boostsQuietAndLimitsLoudSafely() {
+        val sr = 24000
+        val count = sr / 2
+        val quiet = ShortArray(count) { i ->
+            (sin(2.0 * PI * 300.0 * i / sr) * 2000).toInt().toShort()
+        }
+        val masteredQuiet = WavToMp3Converter.masterChunksForBroadcast(
+            chunks = listOf(DecodedWavPcm(quiet, sr, 1)),
+            sampleRateHz = sr,
+            channels = 1,
+        ).first()
+        val quietInPeak = quiet.maxOf { kotlin.math.abs(it.toInt()) }
+        val quietOutPeak = masteredQuiet.maxOf { kotlin.math.abs(it.toInt()) }
+        assertTrue("Quiet vocal should be boosted ($quietOutPeak > $quietInPeak)", quietOutPeak > quietInPeak)
+        assertTrue("Boosted peak should stay below clipping ($quietOutPeak)", quietOutPeak <= 30000)
+
+        val loud = ShortArray(count) { i ->
+            (sin(2.0 * PI * 300.0 * i / sr) * 32700).toInt().toShort()
+        }
+        val masteredLoud = WavToMp3Converter.masterChunksForBroadcast(
+            chunks = listOf(DecodedWavPcm(loud, sr, 1)),
+            sampleRateHz = sr,
+            channels = 1,
+        ).first()
+        val loudOutPeak = masteredLoud.maxOf { kotlin.math.abs(it.toInt()) }
+        assertTrue("Loud vocal should be limited below -1 dBFS cap ($loudOutPeak)", loudOutPeak in 24000..29500)
+    }
+
+    @Test
+    fun encodePcmChunksToMp3_withBroadcastMastering_createsPlayableMp3() {
+        val sr = 24000
+        val count = sr / 2
+        val tone = ShortArray(count) { i ->
+            (sin(2.0 * PI * 360.0 * i / sr) * 4000).toInt().toShort()
+        }
+        val chunk = DecodedWavPcm(samples = tone, sampleRateHz = sr, channels = 1)
+        val tmpMp3 = File.createTempFile("voiceover_mastered_", ".mp3")
+        try {
+            val durMs = WavToMp3Converter.encodePcmChunksToMp3(
+                chunks = listOf(chunk),
+                outputFile = tmpMp3,
+                bitrateKbps = 192,
+                pauseMs = 150,
+                applyBroadcastMastering = true,
+            )
+            assertTrue("Mastered MP3 file should be non-empty", tmpMp3.exists() && tmpMp3.length() > 1500L)
+            assertTrue("Duration should be around 500ms, got $durMs", durMs in 450L..550L)
+        } finally {
+            tmpMp3.delete()
+        }
+    }
 }
+

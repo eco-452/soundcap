@@ -157,7 +157,9 @@ object WavToMp3Converter {
 
     /**
      * Encodes one or more decoded PCM segments into a single studio-quality MP3 file.
-     * Inserts a short silence pause between segments so stitched chunks sound natural.
+     * Inserts a short silence pause between segments so stitched chunks sound natural, and
+     * optionally applies the Pro broadcast mastering chain (80 Hz HPF, vocal compressor,
+     * -0.5 dBFS soft limiter, and -1.0 dBFS peak normalization).
      * Returns total duration in milliseconds.
      */
     fun encodePcmChunksToMp3(
@@ -165,11 +167,33 @@ object WavToMp3Converter {
         outputFile: File,
         bitrateKbps: Int = 192,
         pauseMs: Int = 180,
+        applyBroadcastMastering: Boolean = false,
     ): Long {
         require(chunks.isNotEmpty()) { "No audio chunks to encode." }
         val targetRate = chunks.first().sampleRateHz.coerceIn(16000, 48000)
         val targetChannels = chunks.first().channels.coerceIn(1, 2)
         val frameStep = 4096 * targetChannels
+
+        // Stitch & normalize first when broadcast mastering is requested
+        val stitchedChunks = if (applyBroadcastMastering) {
+            chunks.map { chunk ->
+                val norm = if (chunk.sampleRateHz == targetRate && chunk.channels == targetChannels) {
+                    chunk.samples
+                } else {
+                    resampleAndMatchChannels(chunk, targetRate, targetChannels)
+                }
+                DecodedWavPcm(norm, targetRate, targetChannels)
+            }
+        } else {
+            chunks
+        }
+
+        val finalChunks = if (applyBroadcastMastering) {
+            val masteredList = masterChunksForBroadcast(stitchedChunks, targetRate, targetChannels)
+            masteredList.map { DecodedWavPcm(it, targetRate, targetChannels) }
+        } else {
+            stitchedChunks
+        }
 
         var totalFramesWritten = 0L
         val encoder = Mp3Encoder(
@@ -181,7 +205,7 @@ object WavToMp3Converter {
         )
 
         encoder.use { enc ->
-            chunks.forEachIndexed { idx, chunk ->
+            finalChunks.forEachIndexed { idx, chunk ->
                 val normalized = if (chunk.sampleRateHz == targetRate && chunk.channels == targetChannels) {
                     chunk.samples
                 } else {
@@ -201,7 +225,7 @@ object WavToMp3Converter {
                     offset += count
                 }
 
-                if (idx < chunks.lastIndex && pauseMs > 0) {
+                if (idx < finalChunks.lastIndex && pauseMs > 0) {
                     val silenceFrames = (targetRate * pauseMs) / 1000
                     val silence = ShortArray(silenceFrames * targetChannels)
                     enc.encodeInterleaved(silence, silence.size)
@@ -211,6 +235,65 @@ object WavToMp3Converter {
         }
 
         return (totalFramesWritten * 1000L) / targetRate.coerceAtLeast(1)
+    }
+
+    /**
+     * Runs the broadcast mastering chain across sequential speech chunks with continuous
+     * filter/compressor state and smooth -1.0 dBFS peak normalization.
+     */
+    fun masterChunksForBroadcast(
+        chunks: List<DecodedWavPcm>,
+        sampleRateHz: Int,
+        channels: Int,
+    ): List<ShortArray> {
+        val processor = ProDynamicsProcessor(
+            sampleRateHz = sampleRateHz,
+            channels = channels,
+            highPassEnabled = true,
+            compressorEnabled = true,
+            compressorAmount = 0.42f,
+            limiterEnabled = true,
+        )
+        val frame = FloatArray(channels)
+        val floatChunks = chunks.map { chunk ->
+            val src = chunk.samples
+            val frames = src.size / channels.coerceAtLeast(1)
+            val dst = FloatArray(frames * channels)
+            for (f in 0 until frames) {
+                val base = f * channels
+                for (c in 0 until channels) {
+                    frame[c] = src[base + c] / 32768f
+                }
+                val compGain = processor.computeFrameCompressorGain(frame)
+                for (c in 0 until channels) {
+                    dst[base + c] = processor.processChannel(c, frame[c], compGain)
+                }
+            }
+            dst
+        }
+
+        // Peak normalize to -1.0 dBFS (~0.891) capped at +10 dB gain
+        var peak = 0f
+        for (arr in floatChunks) {
+            for (v in arr) {
+                val a = kotlin.math.abs(v)
+                if (a > peak) peak = a
+            }
+        }
+        val gain = if (peak > 1e-4f) {
+            (0.891f / peak).coerceIn(0.25f, 3.16f)
+        } else {
+            1f
+        }
+
+        return floatChunks.map { arr ->
+            ShortArray(arr.size) { i ->
+                (arr[i] * gain * 32767f)
+                    .toInt()
+                    .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+                    .toShort()
+            }
+        }
     }
 
     private fun resampleAndMatchChannels(

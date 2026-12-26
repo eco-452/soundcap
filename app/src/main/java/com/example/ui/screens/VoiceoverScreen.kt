@@ -23,19 +23,24 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Clear
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCut
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Face
 import androidx.compose.material.icons.rounded.Face3
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.OpenInBrowser
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -52,6 +57,10 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -97,6 +106,12 @@ fun VoiceoverScreen(
     onSpeakerTwoNameChange: (String) -> Unit,
     onBitrateChange: (Int) -> Unit,
     onAutoExportChange: (Boolean) -> Unit,
+    onBroadcastMasteringChange: (Boolean) -> Unit = {},
+    onInsertVocalTag: (String) -> Unit = {},
+    onSaveCustomVoice: (String, String, Boolean) -> Boolean = { _, _, _ -> false },
+    onRemoveCustomVoice: (String) -> Unit = {},
+    onOpenVoiceCloneStudio: () -> Unit = {},
+    onGoRecordSample: () -> Unit = {},
     onApplySample: (String, String, VoiceoverStyle, VoiceoverScriptMode) -> Unit,
     onRefreshOfflineStatus: () -> Unit,
     onOpenOfflineDownloader: () -> Unit,
@@ -107,6 +122,8 @@ fun VoiceoverScreen(
     onShare: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    var showAddCloneDialog by remember { mutableStateOf(false) }
+    val allVoices = remember(state.customVoices) { state.customVoices + VoiceoverCatalog.VOICES }
     val isPlayingResult = state.lastGenerated != null &&
         playbackState.activeKey == "rec:${state.lastGenerated.id}" &&
         playbackState.isPlaying
@@ -386,6 +403,29 @@ fun VoiceoverScreen(
                         .testTag("voiceover_script_input"),
                 )
 
+                if (state.engineMode == VoiceoverEngineMode.STUDIO_AI) {
+                    Text(
+                        text = "ভোকাল ইফেক্ট ট্যাগ যোগ করুন",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        VoiceoverCatalog.VOCAL_TAGS.forEach { preset ->
+                            FilterChip(
+                                selected = false,
+                                onClick = { onInsertVocalTag(preset.tag) },
+                                label = { Text("+ ${preset.labelBn}", maxLines = 1) },
+                                modifier = Modifier.testTag("vocal_tag_${preset.tag.trim('<', '>').replace(' ', '_')}"),
+                            )
+                        }
+                    }
+                }
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -450,6 +490,7 @@ fun VoiceoverScreen(
                     }
 
                     VoicePickerStrip(
+                        voices = allVoices,
                         selectedId = state.primaryVoice.id,
                         onSelect = onPrimaryVoiceSelect,
                         tagPrefix = "voice_primary",
@@ -462,10 +503,111 @@ fun VoiceoverScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                         VoicePickerStrip(
+                            voices = allVoices,
                             selectedId = state.secondaryVoice.id,
                             onSelect = onSecondaryVoiceSelect,
                             tagPrefix = "voice_secondary",
                         )
+                    }
+
+                    // Personal Cloned Voice Manager
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "আমার ক্লোন ভয়েস (${state.customVoices.size})",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                                StudioPillBadge(text = "VOICE CLONE")
+                            }
+                            Text(
+                                text = "১) পরিষ্কার ১৫–৩০ সেকেন্ডের ভয়েস রেকর্ড করুন।\n২) Google AI Studio-তে (gemini-3.8-flash-tts → Voice replication) ক্লোন করে voice_... বা voicekey_... ID কপি করুন।\n৩) নিচে যোগ করে নিজের কণ্ঠেই বাংলা MP3 ভয়েসওভার তৈরি করুন।",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            if (state.customVoices.isNotEmpty()) {
+                                state.customVoices.forEach { cv ->
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(
+                                            text = "${cv.labelBn} (${cv.id.take(18)}${if (cv.id.length > 18) "..." else ""})",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        IconButton(
+                                            onClick = { onRemoveCustomVoice(cv.id) },
+                                            modifier = Modifier.testTag("remove_custom_voice_${cv.id}"),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Close,
+                                                contentDescription = "ক্লোন ভয়েস মুছুন",
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                OutlinedButton(
+                                    onClick = onGoRecordSample,
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("clone_record_sample_button"),
+                                ) {
+                                    Icon(Icons.Rounded.Mic, null, Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("স্যাম্পল রেকর্ড", style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                                }
+                                OutlinedButton(
+                                    onClick = onOpenVoiceCloneStudio,
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("clone_open_aistudio_button"),
+                                ) {
+                                    Icon(Icons.Rounded.OpenInBrowser, null, Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("AI Studio", style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                                }
+                            }
+                            Button(
+                                onClick = { showAddCloneDialog = true },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = MaterialTheme.colorScheme.secondary,
+                                    contentColor = MaterialTheme.colorScheme.onSecondary,
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("clone_add_voice_button"),
+                            ) {
+                                Icon(Icons.Rounded.Add, null, Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("ক্লোন ভয়েস ID যোগ করুন")
+                            }
+                        }
                     }
 
                     Text(
@@ -502,7 +644,7 @@ fun VoiceoverScreen(
             }
 
             // Output Quality & Save Options
-            VoiceoverCard(title = "MP3 কোয়ালিটি ও সেভ") {
+            VoiceoverCard(title = "MP3 কোয়ালিটি ও মাস্টারিং") {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -517,6 +659,33 @@ fun VoiceoverScreen(
                                 .testTag("voiceover_bitrate_$kbps"),
                         )
                     }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "প্রো ব্রডকাস্ট মাস্টারিং (ডিফল্ট চালু)",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        Text(
+                            text = "80 Hz লো-কাট + ভোকাল কম্প্রেসর + -0.5 dBFS লিমিটার ও -1 dBFS নরম্যালাইজেশন।",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Switch(
+                        checked = state.applyBroadcastMastering,
+                        onCheckedChange = onBroadcastMasteringChange,
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = MaterialTheme.colorScheme.onSecondary,
+                            checkedTrackColor = MaterialTheme.colorScheme.secondary,
+                        ),
+                        modifier = Modifier.testTag("voiceover_broadcast_mastering"),
+                    )
                 }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -644,6 +813,95 @@ fun VoiceoverScreen(
             Spacer(modifier = Modifier.height(20.dp))
         }
     }
+
+    if (showAddCloneDialog) {
+        AddCustomVoiceDialog(
+            onSave = { name, id, isFemale ->
+                if (onSaveCustomVoice(name, id, isFemale)) {
+                    showAddCloneDialog = false
+                }
+            },
+            onDismiss = { showAddCloneDialog = false },
+        )
+    }
+}
+
+@Composable
+private fun AddCustomVoiceDialog(
+    onSave: (String, String, Boolean) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var name by remember { mutableStateOf("") }
+    var voiceId by remember { mutableStateOf("") }
+    var isFemale by remember { mutableStateOf(false) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = {
+            Icon(
+                imageVector = Icons.Rounded.RecordVoiceOver,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.secondary,
+            )
+        },
+        title = { Text("ক্লোন ভয়েস ID যোগ করুন") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "Google AI Studio-তে Voice replication বা Voice design থেকে পাওয়া ID (যেমন: voice_abc... বা voicekey_xyz...) দিন।",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    singleLine = true,
+                    label = { Text("নাম (যেমন: আমার ভয়েস)") },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("custom_voice_name_input"),
+                )
+                OutlinedTextField(
+                    value = voiceId,
+                    onValueChange = { voiceId = it },
+                    singleLine = true,
+                    label = { Text("Voice ID (voice_... / voicekey_...)") },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("custom_voice_id_input"),
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    FilterChip(
+                        selected = !isFemale,
+                        onClick = { isFemale = false },
+                        label = { Text("পুরুষ") },
+                        modifier = Modifier.weight(1f),
+                    )
+                    FilterChip(
+                        selected = isFemale,
+                        onClick = { isFemale = true },
+                        label = { Text("নারী") },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onSave(name, voiceId, isFemale) },
+                enabled = name.isNotBlank() && voiceId.trim().length >= 4,
+                modifier = Modifier.testTag("custom_voice_save_confirm"),
+            ) {
+                Text("সেভ করুন")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("বাতিল") }
+        },
+    )
 }
 
 @Composable
@@ -673,6 +931,7 @@ private fun VoiceoverCard(
 
 @Composable
 private fun VoicePickerStrip(
+    voices: List<VoiceoverVoice>,
     selectedId: String,
     onSelect: (VoiceoverVoice) -> Unit,
     tagPrefix: String,
@@ -683,7 +942,7 @@ private fun VoicePickerStrip(
             .horizontalScroll(rememberScrollState()),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        VoiceoverCatalog.VOICES.forEach { voice ->
+        voices.forEach { voice ->
             val selected = voice.id == selectedId
             Surface(
                 onClick = { onSelect(voice) },

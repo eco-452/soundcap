@@ -14,6 +14,14 @@ import com.example.audio.LiveFxParams
 import com.example.audio.StudioEffectPreset
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import org.json.JSONArray
+import org.json.JSONObject
+
+data class SavedCustomVoice(
+    val id: String,
+    val name: String,
+    val isFemale: Boolean = false,
+)
 
 private val Context.soundCapDataStore: DataStore<Preferences> by preferencesDataStore(
     name = "soundcap_settings",
@@ -87,6 +95,7 @@ class SettingsDataStore(private val context: Context) {
         val PRESET_ID = stringPreferencesKey("active_preset_id")
         val VOX_ENABLED = booleanPreferencesKey("vox_enabled")
         val VOX_THRESHOLD_DB = floatPreferencesKey("vox_threshold_db")
+        val CUSTOM_VOICES_JSON = stringPreferencesKey("custom_voices_json")
     }
 
     val settingsFlow: Flow<AudioSettings> = context.soundCapDataStore.data.map { prefs ->
@@ -203,5 +212,60 @@ class SettingsDataStore(private val context: Context) {
 
     suspend fun setVoxThresholdDb(db: Float) {
         context.soundCapDataStore.edit { it[Keys.VOX_THRESHOLD_DB] = db.coerceIn(-46f, -18f) }
+    }
+
+    val customVoicesFlow: Flow<List<SavedCustomVoice>> = context.soundCapDataStore.data.map { prefs ->
+        decodeCustomVoices(prefs[Keys.CUSTOM_VOICES_JSON].orEmpty())
+    }
+
+    suspend fun saveCustomVoice(voice: SavedCustomVoice) {
+        val cleanId = voice.id.trim()
+        val cleanName = voice.name.trim().take(32)
+        if (cleanId.isEmpty() || cleanName.isEmpty()) return
+        context.soundCapDataStore.edit { prefs ->
+            val current = decodeCustomVoices(prefs[Keys.CUSTOM_VOICES_JSON].orEmpty())
+                .filterNot { it.id == cleanId }
+                .toMutableList()
+            current.add(0, SavedCustomVoice(id = cleanId, name = cleanName, isFemale = voice.isFemale))
+            prefs[Keys.CUSTOM_VOICES_JSON] = encodeCustomVoices(current.take(20))
+        }
+    }
+
+    suspend fun removeCustomVoice(voiceId: String) {
+        context.soundCapDataStore.edit { prefs ->
+            val updated = decodeCustomVoices(prefs[Keys.CUSTOM_VOICES_JSON].orEmpty())
+                .filterNot { it.id == voiceId }
+            prefs[Keys.CUSTOM_VOICES_JSON] = encodeCustomVoices(updated)
+        }
+    }
+
+    private fun encodeCustomVoices(list: List<SavedCustomVoice>): String {
+        val arr = JSONArray()
+        list.forEach { v ->
+            arr.put(
+                JSONObject()
+                    .put("id", v.id)
+                    .put("name", v.name)
+                    .put("female", v.isFemale),
+            )
+        }
+        return arr.toString()
+    }
+
+    private fun decodeCustomVoices(raw: String): List<SavedCustomVoice> {
+        if (raw.isBlank()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val id = obj.optString("id", "").trim()
+                    val name = obj.optString("name", "").trim()
+                    if (id.isNotEmpty() && name.isNotEmpty()) {
+                        add(SavedCustomVoice(id = id, name = name, isFemale = obj.optBoolean("female", false)))
+                    }
+                }
+            }
+        }.getOrDefault(emptyList())
     }
 }

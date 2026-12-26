@@ -14,6 +14,7 @@ import com.example.audio.VoiceoverScriptMode
 import com.example.audio.VoiceoverStyle
 import com.example.audio.VoiceoverVoice
 import com.example.data.local.RecordingEntity
+import com.example.data.preferences.SavedCustomVoice
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -39,6 +40,8 @@ data class VoiceoverUiState(
     val speakerTwoName: String = "বক্তা ২",
     val bitrateKbps: Int = 192,
     val autoExportToMusic: Boolean = false,
+    val applyBroadcastMastering: Boolean = true,
+    val customVoices: List<VoiceoverVoice> = emptyList(),
     val isGenerating: Boolean = false,
     val progress: Float = 0f,
     val statusBn: String = "",
@@ -53,6 +56,7 @@ class VoiceoverViewModel(application: Application) : AndroidViewModel(applicatio
     private val engine = container.voiceoverEngine
     private val exporter = container.exporter
     private val repository = container.repository
+    private val settingsStore = container.settingsStore
     val playerController = container.playerController
 
     val playbackState: StateFlow<PlaybackState> = playerController.state
@@ -65,6 +69,20 @@ class VoiceoverViewModel(application: Application) : AndroidViewModel(applicatio
 
     init {
         refreshOfflineStatus()
+        viewModelScope.launch {
+            settingsStore.customVoicesFlow.collect { saved ->
+                val mapped = saved.map {
+                    VoiceoverVoice(
+                        id = it.id,
+                        labelBn = it.name,
+                        toneBn = if (it.id.startsWith("voicekey_")) "অস্থায়ী ক্লোন" else "আমার ক্লোন",
+                        isFemale = it.isFemale,
+                        isCustom = true,
+                    )
+                }
+                _state.update { it.copy(customVoices = mapped) }
+            }
+        }
     }
 
     fun updateScript(text: String) {
@@ -124,6 +142,57 @@ class VoiceoverViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun setAutoExport(enabled: Boolean) {
         _state.update { it.copy(autoExportToMusic = enabled) }
+    }
+
+    fun setBroadcastMastering(enabled: Boolean) {
+        _state.update { it.copy(applyBroadcastMastering = enabled) }
+    }
+
+    fun insertVocalTag(tag: String) {
+        _state.update { cur ->
+            val sep = if (cur.script.isEmpty() || cur.script.endsWith(" ") || cur.script.endsWith("\n")) "" else " "
+            cur.copy(script = "${cur.script}$sep$tag ", errorBn = null)
+        }
+    }
+
+    fun saveCustomClonedVoice(name: String, rawVoiceId: String, isFemale: Boolean): Boolean {
+        val cleanName = name.trim()
+        val cleanId = rawVoiceId.trim()
+        if (cleanName.isEmpty() || cleanId.length < 4) return false
+        viewModelScope.launch {
+            settingsStore.saveCustomVoice(
+                SavedCustomVoice(id = cleanId, name = cleanName, isFemale = isFemale),
+            )
+            val newVoice = VoiceoverVoice(
+                id = cleanId,
+                labelBn = cleanName,
+                toneBn = if (cleanId.startsWith("voicekey_")) "অস্থায়ী ক্লোন" else "আমার ক্লোন",
+                isFemale = isFemale,
+                isCustom = true,
+            )
+            _state.update { it.copy(primaryVoice = newVoice) }
+            _events.tryEmit("ক্লোন ভয়েস “$cleanName” সেভ ও সিলেক্ট হয়েছে!")
+        }
+        return true
+    }
+
+    fun removeCustomVoice(voiceId: String) {
+        viewModelScope.launch {
+            settingsStore.removeCustomVoice(voiceId)
+            _state.update { st ->
+                val newPrimary = if (st.primaryVoice.id == voiceId) VoiceoverCatalog.defaultPrimary() else st.primaryVoice
+                val newSecondary = if (st.secondaryVoice.id == voiceId) VoiceoverCatalog.defaultSecondary() else st.secondaryVoice
+                st.copy(primaryVoice = newPrimary, secondaryVoice = newSecondary)
+            }
+            _events.tryEmit("ক্লোন ভয়েস মুছে ফেলা হয়েছে।")
+        }
+    }
+
+    fun openVoiceCloneStudio() {
+        val opened = engine.openVoiceCloneStudioInBrowser()
+        if (!opened) {
+            _events.tryEmit("ব্রাউজারে aistudio.google.com খুলে ভয়েস ক্লোন তৈরি করুন।")
+        }
     }
 
     fun applySampleScript(sampleTitle: String, sampleText: String, style: VoiceoverStyle, mode: VoiceoverScriptMode) {
@@ -201,6 +270,7 @@ class VoiceoverViewModel(application: Application) : AndroidViewModel(applicatio
                         language = snapshot.language,
                         stylePrompt = styleCombined,
                         bitrateKbps = snapshot.bitrateKbps,
+                        applyBroadcastMastering = snapshot.applyBroadcastMastering,
                         onProgress = { pct, msg ->
                             _state.update { st -> st.copy(progress = pct, statusBn = msg) }
                         },

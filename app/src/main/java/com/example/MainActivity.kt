@@ -562,6 +562,18 @@ private fun SoundCapRoot(
                                 onSpeakerTwoNameChange = voiceVm::updateSpeakerTwoName,
                                 onBitrateChange = voiceVm::setBitrate,
                                 onAutoExportChange = voiceVm::setAutoExport,
+                                onBroadcastMasteringChange = voiceVm::setBroadcastMastering,
+                                onInsertVocalTag = voiceVm::insertVocalTag,
+                                onSaveCustomVoice = voiceVm::saveCustomClonedVoice,
+                                onRemoveCustomVoice = voiceVm::removeCustomVoice,
+                                onOpenVoiceCloneStudio = voiceVm::openVoiceCloneStudio,
+                                onGoRecordSample = {
+                                    mainVm.selectSource(CaptureSource.MY_VOICE)
+                                    navController.navigate(AppRoutes.RECORD) {
+                                        popUpTo(AppRoutes.RECORD) { saveState = true }
+                                        launchSingleTop = true
+                                    }
+                                },
                                 onApplySample = voiceVm::applySampleScript,
                                 onRefreshOfflineStatus = voiceVm::refreshOfflineStatus,
                                 onOpenOfflineDownloader = voiceVm::openOfflineVoicePackDownloader,
