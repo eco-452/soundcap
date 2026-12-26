@@ -18,6 +18,22 @@ enum class EqPreset(
     PODCAST_PRO("podcast_pro", "পডকাস্ট প্রো", listOf(-4f, 2f, 3f, 5f, 2f));
 }
 
+enum class VoiceChangerPreset(
+    val id: String,
+    val labelBn: String,
+    val eqBandsDb: List<Float>,
+    val pitchSemitones: Float,
+    val speedMultiplier: Float,
+) {
+    NONE("none", "স্বাভাবিক", listOf(0f, 0f, 0f, 0f, 0f), 0f, 1.0f),
+    DEEP_VOICE("deep", "ডিপ ভয়েস", listOf(7f, 4f, -1f, -3f, -4f), -4f, 1.0f),
+    HELIUM("helium", "হিলিয়াম / চিপমাঙ্ক", listOf(-6f, -3f, 2f, 5f, 4f), 5f, 1.05f),
+    RADIO("radio", "এফএম রেডিও", listOf(-8f, 3f, 6f, 4f, -5f), 0f, 1.0f),
+    TELEPHONE("phone", "টেলিফোন", listOf(-12f, -10f, 7f, 4f, -12f), 0f, 1.0f),
+    STUDIO_WARM("studio_warm", "স্টুডিও ওয়ার্ম", listOf(4f, 3f, 1f, 3f, 2f), -1f, 1.0f),
+    STORYTELLER("story", "গল্পকার / ভারী", listOf(5f, 2f, 2f, 3f, 0f), -2f, 0.95f),
+}
+
 data class EditorFxOptions(
     val normalizeEnabled: Boolean = false,
     val fadeInMs: Long = 0L,

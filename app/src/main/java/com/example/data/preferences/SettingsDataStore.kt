@@ -49,6 +49,8 @@ data class AudioSettings(
     val reverbRoomSize: Float = 0.55f,
     val voiceBoost: Float = 1.0f,
     val activePresetId: String = StudioEffectPreset.CLEAN.id,
+    val voxEnabled: Boolean = false,
+    val voxThresholdDb: Float = -34f,
 ) {
     fun toLiveFxParams(): LiveFxParams = LiveFxParams(
         noiseCancelEnabled = noiseCancelEnabled,
@@ -83,6 +85,8 @@ class SettingsDataStore(private val context: Context) {
         val REVERB_ROOM_SIZE = floatPreferencesKey("reverb_room_size")
         val VOICE_BOOST = floatPreferencesKey("voice_boost")
         val PRESET_ID = stringPreferencesKey("active_preset_id")
+        val VOX_ENABLED = booleanPreferencesKey("vox_enabled")
+        val VOX_THRESHOLD_DB = floatPreferencesKey("vox_threshold_db")
     }
 
     val settingsFlow: Flow<AudioSettings> = context.soundCapDataStore.data.map { prefs ->
@@ -105,6 +109,8 @@ class SettingsDataStore(private val context: Context) {
             reverbRoomSize = prefs[Keys.REVERB_ROOM_SIZE] ?: 0.55f,
             voiceBoost = prefs[Keys.VOICE_BOOST] ?: 1.0f,
             activePresetId = prefs[Keys.PRESET_ID] ?: StudioEffectPreset.CLEAN.id,
+            voxEnabled = prefs[Keys.VOX_ENABLED] ?: false,
+            voxThresholdDb = prefs[Keys.VOX_THRESHOLD_DB] ?: -34f,
         )
     }
 
@@ -189,5 +195,13 @@ class SettingsDataStore(private val context: Context) {
             it[Keys.REVERB_ROOM_SIZE] = preset.reverbRoomSize
             it[Keys.VOICE_BOOST] = preset.voiceBoost
         }
+    }
+
+    suspend fun setVoxEnabled(enabled: Boolean) {
+        context.soundCapDataStore.edit { it[Keys.VOX_ENABLED] = enabled }
+    }
+
+    suspend fun setVoxThresholdDb(db: Float) {
+        context.soundCapDataStore.edit { it[Keys.VOX_THRESHOLD_DB] = db.coerceIn(-46f, -18f) }
     }
 }

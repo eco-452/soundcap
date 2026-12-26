@@ -1,6 +1,8 @@
 package com.example.data.repository
 
 import android.net.Uri
+import com.example.audio.AudioMarker
+import com.example.audio.AudioMarkerCodec
 import com.example.audio.ExportResult
 import com.example.audio.Id3Metadata
 import com.example.audio.Id3TagWriter
@@ -24,6 +26,18 @@ class RecordingRepository(
     suspend fun renameRecording(recording: RecordingEntity, newTitle: String) {
         val trimmed = newTitle.trim().ifBlank { return }
         dao.update(recording.copy(title = trimmed))
+    }
+
+    suspend fun updateFolder(recording: RecordingEntity, folderName: String) {
+        dao.update(recording.copy(folderName = folderName.trim().take(32)))
+    }
+
+    suspend fun updateMarkers(recording: RecordingEntity, markers: List<AudioMarker>) {
+        dao.update(recording.copy(markersJson = AudioMarkerCodec.encode(markers)))
+    }
+
+    suspend fun updateTranscript(recording: RecordingEntity, transcript: String) {
+        dao.update(recording.copy(transcript = transcript.trim()))
     }
 
     suspend fun updateMetadata(

@@ -12,4 +12,8 @@
     <string name="notification_action_stop">থামান ও সেভ</string>
     <string name="notification_action_pause">বিরতি</string>
     <string name="notification_action_resume">চালু করুন</string>
+    <string name="shortcut_voice_short">আমার ভয়েস</string>
+    <string name="shortcut_voice_long">দ্রুত আমার ভয়েস রেকর্ড করুন</string>
+    <string name="shortcut_library_short">লাইব্রেরি</string>
+    <string name="shortcut_library_long">MP3 লাইব্রেরি খুলুন</string>
 </resources>

@@ -22,4 +22,7 @@ data class RecordingEntity(
     val album: String = "",
     val year: String = "",
     val coverArtPath: String? = null,
+    val folderName: String = "",
+    val markersJson: String = "",
+    val transcript: String = "",
 )

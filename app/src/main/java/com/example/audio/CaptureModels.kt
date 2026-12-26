@@ -63,6 +63,9 @@ data class CaptureSnapshot(
     val hardwareNsActive: Boolean = false,
     val remainingTimerMs: Long = 0L,
     val autoStopDurationMs: Long = 0L,
+    val voxEnabled: Boolean = false,
+    val voxListening: Boolean = false,
+    val markerCount: Int = 0,
 )
 
 data class ConversionState(

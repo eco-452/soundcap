@@ -21,6 +21,7 @@ import androidx.compose.material.icons.rounded.CallSplit
 import androidx.compose.material.icons.rounded.Equalizer
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.VolumeUp
@@ -47,6 +48,7 @@ import androidx.compose.ui.unit.dp
 import com.example.audio.EditorFxOptions
 import com.example.audio.EqPreset
 import com.example.audio.FiveBandEqProcessor
+import com.example.audio.VoiceChangerPreset
 import com.example.util.Formatters
 import kotlin.math.roundToInt
 
@@ -54,6 +56,7 @@ import kotlin.math.roundToInt
 fun EditorFxSection(
     fxOptions: EditorFxOptions,
     eqPresetId: String,
+    activeVoiceChangerId: String = VoiceChangerPreset.NONE.id,
     playheadMs: Long,
     isSplitting: Boolean,
     onNormalizeChange: (Boolean) -> Unit,
@@ -61,6 +64,7 @@ fun EditorFxSection(
     onFadeOutChange: (Long) -> Unit,
     onEqBandChange: (Int, Float) -> Unit,
     onApplyEqPreset: (EqPreset) -> Unit,
+    onApplyVoiceChanger: (VoiceChangerPreset) -> Unit = {},
     onSpeedChange: (Float) -> Unit,
     onPitchChange: (Float) -> Unit,
     onResetFx: () -> Unit,
@@ -285,6 +289,37 @@ fun EditorFxSection(
                                 ),
                                 modifier = Modifier.testTag("editor_fade_out_slider"),
                             )
+                        }
+
+                        // Voice Changer 1-tap Presets
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Rounded.RecordVoiceOver,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.secondary,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "ভয়েস চেঞ্জার ও স্টুডিও ইফেক্ট",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            VoiceChangerPreset.entries.forEach { preset ->
+                                FilterChip(
+                                    selected = activeVoiceChangerId == preset.id,
+                                    onClick = { onApplyVoiceChanger(preset) },
+                                    label = { Text(preset.labelBn) },
+                                    modifier = Modifier.testTag("voice_changer_${preset.id}"),
+                                )
+                            }
                         }
 
                         // 2. 5-Band Equalizer Presets & Band Sliders

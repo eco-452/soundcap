@@ -6,6 +6,7 @@ import android.media.MediaPlayer
 import android.media.PlaybackParams
 import android.net.Uri
 import android.os.Build
+import android.os.PowerManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -17,6 +18,13 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import java.io.File
 
+data class PlaylistItem(
+    val key: String,
+    val filePath: String,
+    val title: String,
+    val subtitle: String = "",
+)
+
 data class PlaybackState(
     val activeKey: String? = null,
     val title: String = "",
@@ -24,6 +32,10 @@ data class PlaybackState(
     val positionMs: Int = 0,
     val durationMs: Int = 0,
     val speed: Float = 1.0f,
+    val queueIndex: Int = -1,
+    val queueSize: Int = 0,
+    val hasNext: Boolean = false,
+    val hasPrevious: Boolean = false,
     val errorBn: String? = null,
 )
 
@@ -32,8 +44,78 @@ class AudioPlayerController(private val context: Context) {
     private var mediaPlayer: MediaPlayer? = null
     private var progressJob: Job? = null
 
+    private var playlist: List<PlaylistItem> = emptyList()
+    private var currentQueueIndex: Int = -1
+
     private val _state = MutableStateFlow(PlaybackState())
     val state: StateFlow<PlaybackState> = _state.asStateFlow()
+
+    init {
+        PlaybackNotificationHelper.attachController(this)
+    }
+
+    fun playQueue(items: List<PlaylistItem>, startIndex: Int) {
+        if (items.isEmpty() || startIndex !in items.indices) return
+        val target = items[startIndex]
+        val current = _state.value
+        if (current.activeKey == target.key) {
+            playlist = items
+            currentQueueIndex = startIndex
+            syncQueueFlags()
+            togglePauseResume()
+            return
+        }
+        playlist = items
+        currentQueueIndex = startIndex
+        playQueueItem(startIndex)
+    }
+
+    private fun playQueueItem(index: Int) {
+        if (index !in playlist.indices) {
+            stop()
+            return
+        }
+        val item = playlist[index]
+        currentQueueIndex = index
+        stopPlayerOnly()
+        val file = File(item.filePath)
+        if (!file.exists()) {
+            _state.value = PlaybackState(
+                errorBn = "অডিও ফাইলটি পাওয়া যায়নি।",
+                speed = _state.value.speed,
+            )
+            PlaybackNotificationHelper.cancel(context)
+            return
+        }
+        playInternal(item.key, item.title, isQueueItem = true) { mp ->
+            mp.setDataSource(file.absolutePath)
+        }
+    }
+
+    fun playNext() {
+        if (playlist.isEmpty()) return
+        val next = currentQueueIndex + 1
+        if (next in playlist.indices) {
+            playQueueItem(next)
+        } else {
+            stop()
+        }
+    }
+
+    fun playPrevious() {
+        if (playlist.isEmpty()) return
+        val pos = _state.value.positionMs
+        if (pos > 3000) {
+            seekTo(0)
+            return
+        }
+        val prev = currentQueueIndex - 1
+        if (prev in playlist.indices) {
+            playQueueItem(prev)
+        } else {
+            seekTo(0)
+        }
+    }
 
     fun toggleFile(key: String, filePath: String, title: String) {
         val current = _state.value
@@ -41,13 +123,15 @@ class AudioPlayerController(private val context: Context) {
             togglePauseResume()
             return
         }
-        stop()
+        playlist = emptyList()
+        currentQueueIndex = -1
+        stopPlayerOnly()
         val file = File(filePath)
         if (!file.exists()) {
             _state.value = PlaybackState(errorBn = "অডিও ফাইলটি পাওয়া যায়নি।")
             return
         }
-        playInternal(key, title) { mp -> mp.setDataSource(file.absolutePath) }
+        playInternal(key, title, isQueueItem = false) { mp -> mp.setDataSource(file.absolutePath) }
     }
 
     fun toggleUri(key: String, uri: Uri, title: String) {
@@ -56,11 +140,18 @@ class AudioPlayerController(private val context: Context) {
             togglePauseResume()
             return
         }
-        stop()
-        playInternal(key, title) { mp -> mp.setDataSource(context, uri) }
+        playlist = emptyList()
+        currentQueueIndex = -1
+        stopPlayerOnly()
+        playInternal(key, title, isQueueItem = false) { mp -> mp.setDataSource(context, uri) }
     }
 
-    private fun playInternal(key: String, title: String, setSource: (MediaPlayer) -> Unit) {
+    private fun playInternal(
+        key: String,
+        title: String,
+        isQueueItem: Boolean,
+        setSource: (MediaPlayer) -> Unit,
+    ) {
         try {
             val mp = MediaPlayer().apply {
                 setAudioAttributes(
@@ -69,31 +160,48 @@ class AudioPlayerController(private val context: Context) {
                         .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
                         .build(),
                 )
+                runCatching { setWakeMode(context, PowerManager.PARTIAL_WAKE_LOCK) }
                 setSource(this)
                 prepareAsync()
                 setOnPreparedListener { player ->
                     applySpeed(player, _state.value.speed)
                     player.start()
-                    _state.value = PlaybackState(
+                    val qSize = if (isQueueItem) playlist.size else 0
+                    val qIdx = if (isQueueItem) currentQueueIndex else -1
+                    val newState = PlaybackState(
                         activeKey = key,
                         title = title,
                         isPlaying = true,
                         positionMs = 0,
                         durationMs = player.duration.coerceAtLeast(0),
                         speed = _state.value.speed,
+                        queueIndex = qIdx,
+                        queueSize = qSize,
+                        hasNext = isQueueItem && qIdx in 0 until qSize - 1,
+                        hasPrevious = isQueueItem && qIdx > 0,
                     )
+                    _state.value = newState
+                    PlaybackNotificationHelper.showOrUpdate(context, newState)
                     startProgressLoop()
                 }
                 setOnCompletionListener {
                     progressJob?.cancel()
-                    _state.value = _state.value.copy(
-                        isPlaying = false,
-                        positionMs = 0,
-                    )
+                    val inEditor = key.startsWith("edit:")
+                    if (!inEditor && isQueueItem && currentQueueIndex + 1 in playlist.indices) {
+                        playQueueItem(currentQueueIndex + 1)
+                    } else {
+                        val doneState = _state.value.copy(
+                            isPlaying = false,
+                            positionMs = 0,
+                        )
+                        _state.value = doneState
+                        PlaybackNotificationHelper.showOrUpdate(context, doneState)
+                    }
                 }
                 setOnErrorListener { _, _, _ ->
                     progressJob?.cancel()
                     _state.value = PlaybackState(errorBn = "অডিওটি প্লে করা যাচ্ছে না।")
+                    PlaybackNotificationHelper.cancel(context)
                     true
                 }
             }
@@ -102,7 +210,19 @@ class AudioPlayerController(private val context: Context) {
             _state.value = PlaybackState(
                 errorBn = "প্লেব্যাক ত্রুটি: ${e.localizedMessage ?: "অজানা"}",
             )
+            PlaybackNotificationHelper.cancel(context)
         }
+    }
+
+    private fun syncQueueFlags() {
+        val qSize = playlist.size
+        val qIdx = currentQueueIndex
+        _state.value = _state.value.copy(
+            queueIndex = qIdx,
+            queueSize = qSize,
+            hasNext = qIdx in 0 until qSize - 1,
+            hasPrevious = qIdx > 0,
+        )
     }
 
     fun togglePauseResume() {
@@ -110,10 +230,14 @@ class AudioPlayerController(private val context: Context) {
         if (mp.isPlaying) {
             mp.pause()
             progressJob?.cancel()
-            _state.value = _state.value.copy(isPlaying = false, positionMs = mp.currentPosition)
+            val s = _state.value.copy(isPlaying = false, positionMs = mp.currentPosition)
+            _state.value = s
+            PlaybackNotificationHelper.showOrUpdate(context, s)
         } else {
             mp.start()
-            _state.value = _state.value.copy(isPlaying = true)
+            val s = _state.value.copy(isPlaying = true)
+            _state.value = s
+            PlaybackNotificationHelper.showOrUpdate(context, s)
             startProgressLoop()
         }
     }
@@ -204,7 +328,7 @@ class AudioPlayerController(private val context: Context) {
         }
     }
 
-    fun stop() {
+    private fun stopPlayerOnly() {
         progressJob?.cancel()
         clearPreviewEdits()
         runCatching {
@@ -214,6 +338,13 @@ class AudioPlayerController(private val context: Context) {
             }
         }
         mediaPlayer = null
+    }
+
+    fun stop() {
+        stopPlayerOnly()
+        playlist = emptyList()
+        currentQueueIndex = -1
         _state.value = PlaybackState(speed = _state.value.speed)
+        PlaybackNotificationHelper.cancel(context)
     }
 }

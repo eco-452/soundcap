@@ -27,4 +27,10 @@ class AppContainer(context: Context) {
     val toolsEngine: com.example.audio.AudioToolsEngine by lazy {
         com.example.audio.AudioToolsEngine(repository, exporter)
     }
+    val formatConverter: com.example.audio.AudioFormatConverter by lazy {
+        com.example.audio.AudioFormatConverter(appContext)
+    }
+    val transcriber: com.example.audio.AudioTranscriber by lazy {
+        com.example.audio.AudioTranscriber()
+    }
 }

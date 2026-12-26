@@ -3,6 +3,7 @@ package com.example
 import android.Manifest
 import android.app.Activity
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.projection.MediaProjectionManager
 import android.os.Build
@@ -74,6 +75,8 @@ import com.example.ui.screens.RecordScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.WebBrowserScreen
 import com.example.ui.theme.SoundCapTheme
+import com.example.widget.SoundCapWidget
+import kotlinx.coroutines.flow.MutableStateFlow
 
 object AppRoutes {
     const val RECORD = "record"
@@ -101,8 +104,12 @@ private val NAV_TABS = listOf(
 )
 
 class MainActivity : ComponentActivity() {
+    private val pendingIntentAction = MutableStateFlow<String?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        com.example.audio.configureAppCheck(this, intent)
+        handleShortcutIntent(intent)
         enableEdgeToEdge()
         setContent {
             val mainVm: MainViewModel = viewModel()
@@ -112,15 +119,39 @@ class MainActivity : ComponentActivity() {
                 ThemePreference.LIGHT -> false
                 ThemePreference.SYSTEM -> isSystemInDarkTheme()
             }
+            val shortcutAction by pendingIntentAction.collectAsStateWithLifecycle()
             SoundCapTheme(darkTheme = useDark) {
-                SoundCapRoot(mainVm = mainVm)
+                SoundCapRoot(
+                    mainVm = mainVm,
+                    pendingAction = shortcutAction,
+                    onConsumePendingAction = { pendingIntentAction.value = null },
+                )
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleShortcutIntent(intent)
+    }
+
+    private fun handleShortcutIntent(intent: Intent?) {
+        when (intent?.action) {
+            SoundCapWidget.ACTION_QUICK_VOICE,
+            SoundCapWidget.ACTION_QUICK_RECORD,
+            SoundCapWidget.ACTION_OPEN_LIBRARY,
+            -> pendingIntentAction.value = intent.action
         }
     }
 }
 
 @Composable
-private fun SoundCapRoot(mainVm: MainViewModel) {
+private fun SoundCapRoot(
+    mainVm: MainViewModel,
+    pendingAction: String?,
+    onConsumePendingAction: () -> Unit,
+) {
     val context = LocalContext.current
     val navController = rememberNavController()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -133,6 +164,8 @@ private fun SoundCapRoot(mainVm: MainViewModel) {
     val totalStorage by mainVm.totalStorageBytes.collectAsStateWithLifecycle()
     val searchQuery by mainVm.searchQuery.collectAsStateWithLifecycle()
     val activeFilter by mainVm.filterSource.collectAsStateWithLifecycle()
+    val activeFolder by mainVm.filterFolder.collectAsStateWithLifecycle()
+    val transcriptState by mainVm.transcriptState.collectAsStateWithLifecycle()
     val playbackState by mainVm.playbackState.collectAsStateWithLifecycle()
     val pickedLocalFile by mainVm.pickedLocalFile.collectAsStateWithLifecycle()
     val conversionState by mainVm.conversionState.collectAsStateWithLifecycle()
@@ -141,6 +174,9 @@ private fun SoundCapRoot(mainVm: MainViewModel) {
     val selectedForMergeIds by mainVm.selectedForMergeIds.collectAsStateWithLifecycle()
     val toolBusyMessage by mainVm.toolBusyMessage.collectAsStateWithLifecycle()
     val toolProgress by mainVm.toolProgress.collectAsStateWithLifecycle()
+    val availableFolders = remember(allRecordings) {
+        allRecordings.mapNotNull { it.folderName.trim().takeIf(String::isNotEmpty) }.distinct().sorted()
+    }
 
     // Pending capture metadata while awaiting runtime permission / MediaProjection consent
     var pendingCaptureSource by remember { mutableStateOf<CaptureSource?>(null) }
@@ -240,6 +276,35 @@ private fun SoundCapRoot(mainVm: MainViewModel) {
         }
     }
 
+    LaunchedEffect(pendingAction) {
+        val action = pendingAction ?: return@LaunchedEffect
+        onConsumePendingAction()
+        when (action) {
+            SoundCapWidget.ACTION_QUICK_VOICE -> {
+                mainVm.selectSource(CaptureSource.MY_VOICE)
+                navController.navigate(AppRoutes.RECORD) {
+                    popUpTo(AppRoutes.RECORD) { saveState = true }
+                    launchSingleTop = true
+                }
+                startRecordingFlow(CaptureSource.MY_VOICE, titlePrefix = "Voice")
+            }
+            SoundCapWidget.ACTION_QUICK_RECORD -> {
+                navController.navigate(AppRoutes.RECORD) {
+                    popUpTo(AppRoutes.RECORD) { saveState = true }
+                    launchSingleTop = true
+                }
+                startRecordingFlow(selectedSource)
+            }
+            SoundCapWidget.ACTION_OPEN_LIBRARY -> {
+                navController.navigate(AppRoutes.LIBRARY) {
+                    popUpTo(AppRoutes.RECORD) { saveState = true }
+                    launchSingleTop = true
+                    restoreState = true
+                }
+            }
+        }
+    }
+
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route
     val isInEditor = currentRoute?.startsWith("editor/") == true
@@ -261,6 +326,8 @@ private fun SoundCapRoot(mainVm: MainViewModel) {
                                 onSeek = mainVm::seekPlayback,
                                 onCycleSpeed = mainVm::cyclePlaybackSpeed,
                                 onClose = mainVm::stopPlayback,
+                                onPrevious = mainVm::playPrevious,
+                                onNext = mainVm::playNext,
                             )
                         }
                         NavigationBar(
@@ -395,6 +462,9 @@ private fun SoundCapRoot(mainVm: MainViewModel) {
                                 onApplyPreset = mainVm::applyPreset,
                                 sleepTimerMinutes = sleepTimerMinutes,
                                 onSelectSleepTimer = mainVm::setSleepTimerMinutes,
+                                onAddLiveMarker = { mainVm.addLiveMarker() },
+                                onToggleVox = mainVm::setVoxEnabled,
+                                onVoxThresholdChange = mainVm::setVoxThresholdDb,
                             )
                         }
 
@@ -439,6 +509,20 @@ private fun SoundCapRoot(mainVm: MainViewModel) {
                                 onSplitEqualParts = mainVm::splitRecordingEqualParts,
                                 onSaveId3Tags = mainVm::saveId3Tags,
                                 onSetAsSystemTone = mainVm::setAsSystemTone,
+                                activeFolder = activeFolder,
+                                availableFolders = availableFolders,
+                                transcriptState = transcriptState,
+                                onFolderFilterChange = mainVm::updateFilterFolder,
+                                onSetFolder = mainVm::setRecordingFolder,
+                                onOpenTranscript = mainVm::openTranscriptDialog,
+                                onStartTranscribe = mainVm::transcribeRecording,
+                                onDismissTranscript = mainVm::clearTranscriptState,
+                                onCopyTranscriptToast = mainVm::notifyCopiedTranscript,
+                                onConvertFormat = mainVm::convertFormat,
+                                onAddMarker = mainVm::addMarker,
+                                onDeleteMarker = mainVm::deleteMarker,
+                                onSplitByMarkers = mainVm::splitByMarkers,
+                                onSeekPlayback = mainVm::seekPlayback,
                             )
                         }
 
@@ -531,12 +615,21 @@ private fun SoundCapRoot(mainVm: MainViewModel) {
                                 onFadeOutChange = editorVm::setFadeOutMs,
                                 onEqBandChange = editorVm::setEqBand,
                                 onApplyEqPreset = editorVm::applyEqPreset,
+                                onApplyVoiceChanger = editorVm::applyVoiceChangerPreset,
                                 onSpeedChange = editorVm::setSpeedMultiplier,
                                 onPitchChange = editorVm::setPitchSemitones,
                                 onResetFx = editorVm::resetAudioFx,
                                 onSplitAtPlayhead = { playhead ->
                                     editorVm.splitAtPlayhead(
                                         playheadMs = playhead,
+                                        bitrateKbps = settings.bitrateKbps,
+                                        autoExport = settings.autoExportToMusic,
+                                    )
+                                },
+                                onAddMarker = { playhead -> editorVm.addMarkerAtPlayhead(playhead) },
+                                onDeleteMarker = editorVm::deleteMarker,
+                                onSplitByMarkers = {
+                                    editorVm.splitByMarkers(
                                         bitrateKbps = settings.bitrateKbps,
                                         autoExport = settings.autoExportToMusic,
                                     )

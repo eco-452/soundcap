@@ -27,6 +27,8 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.FiberManualRecord
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.SkipNext
+import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -210,6 +212,8 @@ fun MiniPlayerBar(
     onSeek: (Int) -> Unit,
     onCycleSpeed: () -> Unit,
     onClose: () -> Unit,
+    onPrevious: () -> Unit = {},
+    onNext: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     if (state.activeKey == null) return
@@ -232,6 +236,19 @@ fun MiniPlayerBar(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.fillMaxWidth(),
             ) {
+                if (state.queueSize > 1) {
+                    IconButton(
+                        onClick = onPrevious,
+                        modifier = Modifier.testTag("mini_player_prev"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.SkipPrevious,
+                            contentDescription = "পূর্ববর্তী",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(24.dp),
+                        )
+                    }
+                }
                 IconButton(
                     onClick = onTogglePause,
                     modifier = Modifier.testTag("mini_player_toggle"),
@@ -243,6 +260,21 @@ fun MiniPlayerBar(
                         modifier = Modifier.size(28.dp),
                     )
                 }
+                if (state.queueSize > 1) {
+                    IconButton(
+                        onClick = onNext,
+                        enabled = state.hasNext,
+                        modifier = Modifier.testTag("mini_player_next"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.SkipNext,
+                            contentDescription = "পরবর্তী",
+                            tint = if (state.hasNext) MaterialTheme.colorScheme.onSurfaceVariant
+                            else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f),
+                            modifier = Modifier.size(24.dp),
+                        )
+                    }
+                }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = state.title,
@@ -251,8 +283,9 @@ fun MiniPlayerBar(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
+                    val queueText = if (state.queueSize > 1) " • ${state.queueIndex + 1}/${state.queueSize}" else ""
                     Text(
-                        text = "${Formatters.formatDuration(state.positionMs.toLong())} / ${Formatters.formatDuration(state.durationMs.toLong())}",
+                        text = "${Formatters.formatDuration(state.positionMs.toLong())} / ${Formatters.formatDuration(state.durationMs.toLong())}$queueText",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

@@ -31,6 +31,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.AudioFile
+import androidx.compose.material.icons.rounded.BookmarkAdd
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCut
@@ -54,7 +55,10 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -116,6 +120,9 @@ fun RecordScreen(
     onApplyPreset: (com.example.audio.StudioEffectPreset) -> Unit,
     sleepTimerMinutes: Int = 0,
     onSelectSleepTimer: (Int) -> Unit = {},
+    onAddLiveMarker: () -> Unit = {},
+    onToggleVox: (Boolean) -> Unit = {},
+    onVoxThresholdChange: (Float) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val isRecording = snapshot.phase == RecordingPhase.RECORDING || snapshot.phase == RecordingPhase.PAUSED
@@ -255,6 +262,21 @@ fun RecordScreen(
                         StudioPillBadge(
                             text = "${settings.sampleRateHz / 1000.0}kHz",
                         )
+                        if (snapshot.voxEnabled && isRecording) {
+                            StudioPillBadge(
+                                text = if (snapshot.voxListening) "VOX: শুনছে" else "VOX: সক্রিয়",
+                                containerColor = if (snapshot.voxListening) {
+                                    MaterialTheme.colorScheme.tertiaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.secondaryContainer
+                                },
+                                contentColor = if (snapshot.voxListening) {
+                                    MaterialTheme.colorScheme.onTertiaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.onSecondaryContainer
+                                },
+                            )
+                        }
                     }
 
                     Spacer(modifier = Modifier.height(14.dp))
@@ -528,6 +550,26 @@ fun RecordScreen(
                 textAlign = TextAlign.Center,
             )
 
+            AnimatedVisibility(visible = isRecording) {
+                FilledTonalButton(
+                    onClick = onAddLiveMarker,
+                    modifier = Modifier
+                        .padding(top = 10.dp)
+                        .testTag("add_live_marker_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.BookmarkAdd,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        if (snapshot.markerCount > 0) "মার্কার যোগ করুন (${snapshot.markerCount})"
+                        else "মার্কার / বুকমার্ক যোগ করুন",
+                    )
+                }
+            }
+
             Spacer(modifier = Modifier.height(16.dp))
 
             // Sleep Timer / Auto-Stop Selector Row
@@ -573,6 +615,90 @@ fun RecordScreen(
                                 onClick = { onSelectSleepTimer(mins) },
                                 label = { Text(label) },
                                 modifier = Modifier.testTag("sleep_timer_chip_$mins"),
+                            )
+                        }
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            // VOX / Voice-Activated Auto-Record Card
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(
+                    1.dp,
+                    if (settings.voxEnabled) MaterialTheme.colorScheme.secondary.copy(alpha = 0.55f)
+                    else MaterialTheme.colorScheme.outlineVariant,
+                ),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.RecordVoiceOver,
+                                contentDescription = null,
+                                tint = if (settings.voxEnabled) MaterialTheme.colorScheme.secondary
+                                else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Column {
+                                Text(
+                                    text = "ভয়েস-অ্যাক্টিভেটেড রেকর্ড (VOX)",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                                Text(
+                                    text = "শব্দ থাকলেই রেকর্ড হবে, নীরব হলে অটো-বিরতি",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                        Switch(
+                            checked = settings.voxEnabled,
+                            onCheckedChange = onToggleVox,
+                            enabled = !isRecording && !isEncoding,
+                            modifier = Modifier.testTag("vox_enabled_switch"),
+                        )
+                    }
+                    AnimatedVisibility(visible = settings.voxEnabled) {
+                        Column(modifier = Modifier.padding(top = 6.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = "শব্দ শনাক্তের মাত্রা (Threshold)",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                                Text(
+                                    text = "${settings.voxThresholdDb.toInt()} dB",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.secondary,
+                                )
+                            }
+                            Slider(
+                                value = settings.voxThresholdDb,
+                                onValueChange = onVoxThresholdChange,
+                                valueRange = -46f..-18f,
+                                enabled = !isRecording && !isEncoding,
+                                colors = SliderDefaults.colors(
+                                    thumbColor = MaterialTheme.colorScheme.secondary,
+                                    activeTrackColor = MaterialTheme.colorScheme.secondary,
+                                ),
+                                modifier = Modifier.testTag("vox_threshold_slider"),
                             )
                         }
                     }

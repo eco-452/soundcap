@@ -5,10 +5,13 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.SoundCapApp
 import com.example.audio.AnalyzedAudio
+import com.example.audio.AudioMarker
+import com.example.audio.AudioMarkerCodec
 import com.example.audio.EditorFxOptions
 import com.example.audio.EqPreset
 import com.example.audio.PlaybackState
 import com.example.audio.TimeRangeMs
+import com.example.audio.VoiceChangerPreset
 import com.example.data.local.RecordingEntity
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -63,6 +66,8 @@ data class EditorUiState(
     // Normalize, Fade, 5-Band EQ, Speed/Pitch DSP options
     val fxOptions: EditorFxOptions = EditorFxOptions(),
     val eqPresetId: String = EqPreset.FLAT.id,
+    val activeVoiceChangerId: String = VoiceChangerPreset.NONE.id,
+    val markers: List<AudioMarker> = emptyList(),
     val isSplitting: Boolean = false,
 ) {
     val durationMs: Long get() = analyzed?.durationMs ?: recording?.durationMs ?: 0L
@@ -142,6 +147,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     trimStartMs = 0L,
                     trimEndMs = analyzed.durationMs,
                     cutRegions = emptyList(),
+                    markers = AudioMarkerCodec.decode(rec.markersJson),
                     zoomLevel = 1f,
                 )
                 syncPreviewEdits()
@@ -434,22 +440,100 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         _state.value = cur.copy(
             fxOptions = cur.fxOptions.copy(eqBandsDb = preset.bandsDb),
             eqPresetId = preset.id,
+            activeVoiceChangerId = VoiceChangerPreset.NONE.id,
+        )
+    }
+
+    fun applyVoiceChangerPreset(preset: VoiceChangerPreset) {
+        val cur = _state.value
+        _state.value = cur.copy(
+            fxOptions = cur.fxOptions.copy(
+                eqBandsDb = preset.eqBandsDb,
+                pitchSemitones = preset.pitchSemitones,
+                speedMultiplier = preset.speedMultiplier,
+            ),
+            activeVoiceChangerId = preset.id,
+            eqPresetId = if (preset == VoiceChangerPreset.NONE) EqPreset.FLAT.id else "custom",
         )
     }
 
     fun setSpeedMultiplier(speed: Float) {
         val cur = _state.value
-        _state.value = cur.copy(fxOptions = cur.fxOptions.copy(speedMultiplier = speed.coerceIn(0.5f, 2.0f)))
+        _state.value = cur.copy(
+            fxOptions = cur.fxOptions.copy(speedMultiplier = speed.coerceIn(0.5f, 2.0f)),
+            activeVoiceChangerId = VoiceChangerPreset.NONE.id,
+        )
     }
 
     fun setPitchSemitones(semitones: Float) {
         val cur = _state.value
-        _state.value = cur.copy(fxOptions = cur.fxOptions.copy(pitchSemitones = semitones.coerceIn(-6f, 6f)))
+        _state.value = cur.copy(
+            fxOptions = cur.fxOptions.copy(pitchSemitones = semitones.coerceIn(-6f, 6f)),
+            activeVoiceChangerId = VoiceChangerPreset.NONE.id,
+        )
     }
 
     fun resetAudioFx() {
         val cur = _state.value
-        _state.value = cur.copy(fxOptions = EditorFxOptions(), eqPresetId = EqPreset.FLAT.id)
+        _state.value = cur.copy(
+            fxOptions = EditorFxOptions(),
+            eqPresetId = EqPreset.FLAT.id,
+            activeVoiceChangerId = VoiceChangerPreset.NONE.id,
+        )
+    }
+
+    fun addMarkerAtPlayhead(playheadMs: Long, label: String = "") {
+        val cur = _state.value
+        val rec = cur.recording ?: return
+        val ts = playheadMs.coerceIn(0L, cur.durationMs)
+        val cleanLabel = label.trim().ifBlank { "মার্কার ${cur.markers.size + 1}" }
+        val updated = (cur.markers + AudioMarker(ts, cleanLabel)).sortedBy { it.timestampMs }
+        _state.value = cur.copy(markers = updated)
+        viewModelScope.launch {
+            repository.updateMarkers(rec, updated)
+            _events.tryEmit("মার্কার যোগ হয়েছে: $cleanLabel")
+        }
+    }
+
+    fun deleteMarker(index: Int) {
+        val cur = _state.value
+        val rec = cur.recording ?: return
+        if (index !in cur.markers.indices) return
+        val updated = cur.markers.toMutableList().apply { removeAt(index) }
+        _state.value = cur.copy(markers = updated)
+        viewModelScope.launch {
+            repository.updateMarkers(rec, updated)
+        }
+    }
+
+    fun splitByMarkers(bitrateKbps: Int, autoExport: Boolean) {
+        val cur = _state.value
+        val rec = cur.recording ?: return
+        if (cur.isSplitting || cur.isSaving) return
+        val points = cur.markers.map { it.timestampMs }
+            .filter { it in 300L..(cur.durationMs - 300L) }
+            .distinct()
+            .sorted()
+        if (points.isEmpty()) {
+            _events.tryEmit("স্প্লিট করতে অন্তত ১টি মাঝামাঝি মার্কার যোগ করুন")
+            return
+        }
+        playerController.stop()
+        _state.value = cur.copy(isSplitting = true)
+        viewModelScope.launch {
+            val res = toolsEngine.splitRecording(
+                recording = rec,
+                splitPointsMs = points,
+                bitrateKbps = bitrateKbps,
+                autoExport = autoExport,
+            )
+            _state.value = _state.value.copy(isSplitting = false)
+            res.onSuccess { parts ->
+                _events.tryEmit("মার্কার অনুযায়ী ${parts.size}টি MP3 অংশ তৈরি হয়েছে!")
+            }.onFailure { err ->
+                _events.tryEmit(err.localizedMessage ?: "স্প্লিট করা যায়নি")
+            }
+        }
     }
 
     fun splitAtPlayhead(playheadMs: Long, bitrateKbps: Int, autoExport: Boolean) {

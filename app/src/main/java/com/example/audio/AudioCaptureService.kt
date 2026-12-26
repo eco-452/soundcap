@@ -59,7 +59,10 @@ class AudioCaptureService : Service() {
     private var activeAutoExport = true
     private var activeSkipSilence = false
     private var activeBlockSystemSounds = true
+    private var activeVoxEnabled = false
+    private var activeVoxThresholdDb = -34f
     private var customTitlePrefix: String = "SoundCap"
+    private val sessionMarkers = java.util.Collections.synchronizedList(mutableListOf<AudioMarker>())
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -81,9 +84,12 @@ class AudioCaptureService : Service() {
                 activeAutoExport = intent.getBooleanExtra(EXTRA_AUTO_EXPORT, true)
                 activeSkipSilence = intent.getBooleanExtra(EXTRA_SKIP_SILENCE, false)
                 activeBlockSystemSounds = intent.getBooleanExtra(EXTRA_BLOCK_SYSTEM_SOUNDS, true)
+                activeVoxEnabled = intent.getBooleanExtra(EXTRA_VOX_ENABLED, false)
+                activeVoxThresholdDb = intent.getFloatExtra(EXTRA_VOX_THRESHOLD_DB, -34f)
                 customTitlePrefix = intent.getStringExtra(EXTRA_TITLE_PREFIX) ?: "SoundCap"
                 val autoStopMs = intent.getLongExtra(EXTRA_AUTO_STOP_MS, 0L)
                 setAutoStopDuration(autoStopMs)
+                sessionMarkers.clear()
 
                 val resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, Activity.RESULT_CANCELED)
                 val projectionData: Intent? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -157,6 +163,17 @@ class AudioCaptureService : Service() {
                 isCapturing = false
                 isPaused = false
             }
+
+            ACTION_ADD_MARKER -> {
+                if (isCapturing) {
+                    val ts = _snapshot.value.elapsedMs
+                    val label = intent.getStringExtra(EXTRA_MARKER_LABEL)
+                        ?.takeIf { it.isNotBlank() }
+                        ?: "মার্কার ${sessionMarkers.size + 1}"
+                    sessionMarkers.add(AudioMarker(timestampMs = ts, label = label))
+                    _snapshot.value = _snapshot.value.copy(markerCount = sessionMarkers.size)
+                }
+            }
         }
         return START_NOT_STICKY
     }
@@ -181,6 +198,9 @@ class AudioCaptureService : Service() {
             channels = activeChannels,
             remainingTimerMs = activeAutoStopDurationMs,
             autoStopDurationMs = activeAutoStopDurationMs,
+            voxEnabled = activeVoxEnabled,
+            voxListening = activeVoxEnabled,
+            markerCount = 0,
             statusMessageBn = when (activeSource) {
                 CaptureSource.INTERNAL -> "শুধু মিডিয়া অডিও ক্যাপচার হচ্ছে (সিস্টেম শব্দ ব্লক)..."
                 CaptureSource.MY_VOICE -> "আপনার ভয়েস রেকর্ড হচ্ছে (নয়েস ক্যান্সেল + FX)..."
@@ -188,6 +208,7 @@ class AudioCaptureService : Service() {
                 CaptureSource.MICROPHONE -> "মাইক্রোফোন রেকর্ড হচ্ছে..."
             },
         )
+        com.example.widget.SoundCapWidget.refreshAllWidgets(this)
 
         captureJob = serviceScope.launch {
             var internalRecord: AudioRecord? = null
@@ -315,6 +336,8 @@ class AudioCaptureService : Service() {
                 var silentFrames = 0L
                 var lastUiPushMs = 0L
                 var lastHwNsState = hwNsEnabled
+                var lastVoxVoiceMs = 0L
+                var voxListeningNow = activeVoxEnabled
 
                 while (isCapturing) {
                     val deadline = autoStopDeadlineMs
@@ -401,6 +424,7 @@ class AudioCaptureService : Service() {
 
                     val rms = sqrt(sumSq / samplesToProcess).toFloat() / Short.MAX_VALUE.toFloat()
                     val normalizedLevel = (rms * 3.6f).coerceIn(0.03f, 1.0f)
+                    val rmsDb = (20.0 * kotlin.math.log10(rms.toDouble().coerceAtLeast(1e-5))).toFloat()
 
                     val isSilentChunk = maxAbs < 28
                     if (isSilentChunk) {
@@ -409,7 +433,26 @@ class AudioCaptureService : Service() {
                         silentFrames = 0L
                     }
 
-                    if (!(activeSkipSilence && isSilentChunk)) {
+                    val nowEncodeMs = System.currentTimeMillis()
+                    val shouldEncode = if (activeVoxEnabled) {
+                        if (rmsDb >= activeVoxThresholdDb) {
+                            lastVoxVoiceMs = nowEncodeMs
+                            voxListeningNow = false
+                            true
+                        } else if (lastVoxVoiceMs > 0L && nowEncodeMs - lastVoxVoiceMs < 1200L) {
+                            // 1.2s hangover prevents chopping the ends of words
+                            voxListeningNow = false
+                            true
+                        } else {
+                            voxListeningNow = true
+                            false
+                        }
+                    } else {
+                        voxListeningNow = false
+                        !(activeSkipSilence && isSilentChunk)
+                    }
+
+                    if (shouldEncode) {
                         encoder.encodeInterleaved(mixedBuf, samplesToProcess)
                         recordedFrames += samplesToProcess / activeChannels
                     }
@@ -437,6 +480,9 @@ class AudioCaptureService : Service() {
                             internalAudioSilentWarning = showSilentWarning,
                             remainingTimerMs = remainingTimer,
                             autoStopDurationMs = activeAutoStopDurationMs,
+                            voxEnabled = activeVoxEnabled,
+                            voxListening = voxListeningNow,
+                            markerCount = sessionMarkers.size,
                         )
                     }
                 }
@@ -466,6 +512,10 @@ class AudioCaptureService : Service() {
                         }
                     }
 
+                    val encodedMarkers = if (sessionMarkers.isNotEmpty()) {
+                        AudioMarkerCodec.encode(sessionMarkers.toList())
+                    } else ""
+
                     val entity = RecordingEntity(
                         title = title,
                         fileName = outFile.name,
@@ -478,6 +528,7 @@ class AudioCaptureService : Service() {
                         sourceType = activeSource.id,
                         mediaStoreUri = mediaUri,
                         isExported = exported,
+                        markersJson = encodedMarkers,
                     )
                     val savedId = container.repository.saveRecording(entity)
 
@@ -523,6 +574,7 @@ class AudioCaptureService : Service() {
                 runCatching { micRecord?.release() }
                 runCatching { mediaProjection?.stop() }
                 mediaProjection = null
+                com.example.widget.SoundCapWidget.refreshAllWidgets(this@AudioCaptureService)
                 stopSelfSafely()
             }
         }
@@ -652,6 +704,7 @@ class AudioCaptureService : Service() {
         const val ACTION_PAUSE = "com.example.audio.PAUSE"
         const val ACTION_RESUME = "com.example.audio.RESUME"
         const val ACTION_STOP = "com.example.audio.STOP"
+        const val ACTION_ADD_MARKER = "com.example.audio.ADD_MARKER"
 
         const val EXTRA_SOURCE = "extra_source"
         const val EXTRA_BITRATE = "extra_bitrate"
@@ -660,10 +713,13 @@ class AudioCaptureService : Service() {
         const val EXTRA_AUTO_EXPORT = "extra_auto_export"
         const val EXTRA_SKIP_SILENCE = "extra_skip_silence"
         const val EXTRA_BLOCK_SYSTEM_SOUNDS = "extra_block_system_sounds"
+        const val EXTRA_VOX_ENABLED = "extra_vox_enabled"
+        const val EXTRA_VOX_THRESHOLD_DB = "extra_vox_threshold_db"
         const val EXTRA_TITLE_PREFIX = "extra_title_prefix"
         const val EXTRA_RESULT_CODE = "extra_result_code"
         const val EXTRA_PROJECTION_DATA = "extra_projection_data"
         const val EXTRA_AUTO_STOP_MS = "extra_auto_stop_ms"
+        const val EXTRA_MARKER_LABEL = "extra_marker_label"
 
         @Volatile
         private var liveFxParams: LiveFxParams = LiveFxParams()

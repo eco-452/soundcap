@@ -25,6 +25,8 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Redo
 import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.rounded.AutoFixHigh
+import androidx.compose.material.icons.rounded.BookmarkAdd
+import androidx.compose.material.icons.rounded.CallSplit
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCut
@@ -68,6 +70,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.audio.EqPreset
 import com.example.audio.PlaybackState
+import com.example.audio.VoiceChangerPreset
 import com.example.ui.EditorUiState
 import com.example.ui.components.EditorFxSection
 import com.example.ui.components.StudioPillBadge
@@ -105,10 +108,14 @@ fun EditorScreen(
     onFadeOutChange: (Long) -> Unit = {},
     onEqBandChange: (Int, Float) -> Unit = { _, _ -> },
     onApplyEqPreset: (EqPreset) -> Unit = {},
+    onApplyVoiceChanger: (VoiceChangerPreset) -> Unit = {},
     onSpeedChange: (Float) -> Unit = {},
     onPitchChange: (Float) -> Unit = {},
     onResetFx: () -> Unit = {},
     onSplitAtPlayhead: (Long) -> Unit = {},
+    onAddMarker: (Long) -> Unit = {},
+    onDeleteMarker: (Int) -> Unit = {},
+    onSplitByMarkers: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var showSaveDialog by remember { mutableStateOf(false) }
@@ -685,10 +692,112 @@ fun EditorScreen(
 
                         Spacer(modifier = Modifier.height(16.dp))
 
-                        // Split-at-Playhead + Normalize + Fade-In/Out + 5-Band EQ + Speed/Pitch
+                        // Timestamp Markers Row (jump, add, delete, split by markers)
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = MaterialTheme.colorScheme.surface,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.BookmarkAdd,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.secondary,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = "মার্কার / বুকমার্ক (${state.markers.size})",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                        )
+                                    }
+                                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        TextButton(
+                                            onClick = { onAddMarker(playheadMs) },
+                                            modifier = Modifier.testTag("editor_add_marker_button"),
+                                        ) {
+                                            Text("+ যোগ করুন")
+                                        }
+                                        if (state.markers.isNotEmpty()) {
+                                            TextButton(
+                                                onClick = onSplitByMarkers,
+                                                enabled = !state.isSplitting,
+                                                modifier = Modifier.testTag("editor_split_by_markers_button"),
+                                            ) {
+                                                Icon(Icons.Rounded.CallSplit, null, Modifier.size(15.dp))
+                                                Spacer(modifier = Modifier.width(4.dp))
+                                                Text("স্প্লিট")
+                                            }
+                                        }
+                                    }
+                                }
+                                if (state.markers.isNotEmpty()) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .horizontalScroll(rememberScrollState()),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        state.markers.forEachIndexed { idx, marker ->
+                                            Surface(
+                                                onClick = { onSeek(marker.timestampMs) },
+                                                shape = RoundedCornerShape(10.dp),
+                                                color = MaterialTheme.colorScheme.secondaryContainer,
+                                                modifier = Modifier.testTag("editor_marker_chip_$idx"),
+                                            ) {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    modifier = Modifier.padding(start = 10.dp),
+                                                ) {
+                                                    Text(
+                                                        text = "${Formatters.formatDuration(marker.timestampMs)} • ${marker.label}",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                                        maxLines = 1,
+                                                    )
+                                                    IconButton(
+                                                        onClick = { onDeleteMarker(idx) },
+                                                        modifier = Modifier.testTag("editor_delete_marker_$idx"),
+                                                    ) {
+                                                        Icon(
+                                                            Icons.Rounded.Close,
+                                                            contentDescription = "মার্কার মুছুন",
+                                                            tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                                            modifier = Modifier.size(15.dp),
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    Text(
+                                        text = "প্লেহেড যেখানে আছে সেখানে দ্রুত বুকমার্ক যোগ করুন।",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(12.dp))
+
+                        // Split-at-Playhead + Normalize + Fade-In/Out + Voice Changer + 5-Band EQ + Speed/Pitch
                         EditorFxSection(
                             fxOptions = state.fxOptions,
                             eqPresetId = state.eqPresetId,
+                            activeVoiceChangerId = state.activeVoiceChangerId,
                             playheadMs = playheadMs,
                             isSplitting = state.isSplitting,
                             onNormalizeChange = onNormalizeChange,
@@ -696,6 +805,7 @@ fun EditorScreen(
                             onFadeOutChange = onFadeOutChange,
                             onEqBandChange = onEqBandChange,
                             onApplyEqPreset = onApplyEqPreset,
+                            onApplyVoiceChanger = onApplyVoiceChanger,
                             onSpeedChange = onSpeedChange,
                             onPitchChange = onPitchChange,
                             onResetFx = onResetFx,

@@ -8,13 +8,18 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.SoundCapApp
 import com.example.audio.AudioCaptureService
+import com.example.audio.AudioMarker
+import com.example.audio.AudioMarkerCodec
 import com.example.audio.CaptureSnapshot
 import com.example.audio.CaptureSource
 import com.example.audio.ConversionState
+import com.example.audio.ExportAudioFormat
 import com.example.audio.Id3TagWriter
 import com.example.audio.PlaybackState
+import com.example.audio.PlaylistItem
 import com.example.audio.RingtoneHelper
 import com.example.audio.SystemToneType
+import com.example.audio.TranscriptLanguage
 import com.example.data.local.RecordingEntity
 import com.example.data.preferences.AudioSettings
 import com.example.data.preferences.ThemePreference
@@ -36,6 +41,13 @@ data class PickedLocalFile(
     val displayName: String,
 )
 
+data class TranscriptDialogState(
+    val targetRecording: RecordingEntity? = null,
+    val isLoading: Boolean = false,
+    val text: String = "",
+    val errorBn: String? = null,
+)
+
 class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val container = (application as SoundCapApp).container
     private val repository = container.repository
@@ -43,6 +55,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val playerController = container.playerController
     private val converter = container.localFileConverter
     private val toolsEngine = container.toolsEngine
+    private val formatConverter = container.formatConverter
+    private val transcriber = container.transcriber
 
     val settings: StateFlow<AudioSettings> = settingsStore.settingsFlow.stateIn(
         scope = viewModelScope,
@@ -78,6 +92,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _filterSource = MutableStateFlow<String?>(null)
     val filterSource: StateFlow<String?> = _filterSource.asStateFlow()
 
+    private val _filterFolder = MutableStateFlow<String?>(null)
+    val filterFolder: StateFlow<String?> = _filterFolder.asStateFlow()
+
+    private val _transcriptState = MutableStateFlow(TranscriptDialogState())
+    val transcriptState: StateFlow<TranscriptDialogState> = _transcriptState.asStateFlow()
+
     private val _pickedLocalFile = MutableStateFlow<PickedLocalFile?>(null)
     val pickedLocalFile: StateFlow<PickedLocalFile?> = _pickedLocalFile.asStateFlow()
 
@@ -94,13 +114,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         repository.recordings,
         _searchQuery,
         _filterSource,
-    ) { list, query, srcFilter ->
+        _filterFolder,
+    ) { list, query, srcFilter, folderFilter ->
         list.filter { rec ->
             val matchesQuery = query.isBlank() ||
                 rec.title.contains(query, ignoreCase = true) ||
-                rec.fileName.contains(query, ignoreCase = true)
+                rec.fileName.contains(query, ignoreCase = true) ||
+                rec.folderName.contains(query, ignoreCase = true)
             val matchesSrc = srcFilter == null || rec.sourceType == srcFilter
-            matchesQuery && matchesSrc
+            val matchesFolder = folderFilter == null || rec.folderName.equals(folderFilter, ignoreCase = true)
+            matchesQuery && matchesSrc && matchesFolder
         }
     }.stateIn(
         scope = viewModelScope,
@@ -148,6 +171,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _filterSource.value = if (_filterSource.value == sourceType) null else sourceType
     }
 
+    fun updateFilterFolder(folder: String?) {
+        _filterFolder.value = if (_filterFolder.value == folder) null else folder
+    }
+
     fun startCaptureService(
         source: CaptureSource,
         resultCode: Int = 0,
@@ -167,6 +194,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             putExtra(AudioCaptureService.EXTRA_AUTO_EXPORT, s.autoExportToMusic)
             putExtra(AudioCaptureService.EXTRA_SKIP_SILENCE, s.skipSilence)
             putExtra(AudioCaptureService.EXTRA_BLOCK_SYSTEM_SOUNDS, s.blockSystemSounds)
+            putExtra(AudioCaptureService.EXTRA_VOX_ENABLED, s.voxEnabled)
+            putExtra(AudioCaptureService.EXTRA_VOX_THRESHOLD_DB, s.voxThresholdDb)
             putExtra(AudioCaptureService.EXTRA_TITLE_PREFIX, titlePrefix)
             putExtra(AudioCaptureService.EXTRA_AUTO_STOP_MS, _sleepTimerMinutes.value * 60_000L)
             putExtra(AudioCaptureService.EXTRA_RESULT_CODE, resultCode)
@@ -185,6 +214,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun resumeCapture() = AudioCaptureService.sendAction(getApplication(), AudioCaptureService.ACTION_RESUME)
     fun stopCapture() = AudioCaptureService.sendAction(getApplication(), AudioCaptureService.ACTION_STOP)
     fun dismissCaptureMessage() = AudioCaptureService.clearTransientMessages()
+
+    fun addLiveMarker(label: String = "") {
+        val app = getApplication<Application>()
+        val intent = Intent(app, AudioCaptureService::class.java).apply {
+            action = AudioCaptureService.ACTION_ADD_MARKER
+            if (label.isNotBlank()) putExtra(AudioCaptureService.EXTRA_MARKER_LABEL, label)
+        }
+        app.startService(intent)
+        _toastEvents.tryEmit("মার্কার যোগ করা হয়েছে")
+    }
 
     fun onLocalFilePicked(uri: Uri) {
         val name = converter.resolveDisplayName(uri)
@@ -227,9 +266,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun togglePlayRecording(recording: RecordingEntity) {
         playerController.clearPreviewEdits()
-        playerController.toggleFile("rec:${recording.id}", recording.filePath, recording.title)
+        val queue = filteredRecordings.value.ifEmpty { listOf(recording) }
+        val startIndex = queue.indexOfFirst { it.id == recording.id }.coerceAtLeast(0)
+        val items = queue.map { rec ->
+            PlaylistItem(
+                key = "rec:${rec.id}",
+                filePath = rec.filePath,
+                title = rec.title,
+                subtitle = rec.folderName,
+            )
+        }
+        playerController.playQueue(items, startIndex)
     }
 
+    fun playNext() = playerController.playNext()
+    fun playPrevious() = playerController.playPrevious()
     fun seekPlayback(positionMs: Int) = playerController.seekTo(positionMs)
     fun cyclePlaybackSpeed() = playerController.cycleSpeed()
     fun stopPlayback() = playerController.stop()
@@ -419,6 +470,138 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    // --- Folders, Markers, Format Converter & AI Transcription ---
+    fun setRecordingFolder(recording: RecordingEntity, folderName: String) {
+        viewModelScope.launch {
+            repository.updateFolder(recording, folderName)
+            _toastEvents.tryEmit(
+                if (folderName.isBlank()) "ফোল্ডার সরানো হয়েছে"
+                else "“$folderName” ফোল্ডারে রাখা হয়েছে",
+            )
+        }
+    }
+
+    fun addMarker(recording: RecordingEntity, timestampMs: Long, label: String) {
+        val current = AudioMarkerCodec.decode(recording.markersJson)
+        val cleanLabel = label.trim().ifBlank { "মার্কার ${current.size + 1}" }
+        val updated = (current + AudioMarker(timestampMs.coerceAtLeast(0L), cleanLabel))
+            .sortedBy { it.timestampMs }
+        viewModelScope.launch {
+            repository.updateMarkers(recording, updated)
+            _toastEvents.tryEmit("মার্কার যোগ হয়েছে")
+        }
+    }
+
+    fun deleteMarker(recording: RecordingEntity, index: Int) {
+        val current = AudioMarkerCodec.decode(recording.markersJson).toMutableList()
+        if (index !in current.indices) return
+        current.removeAt(index)
+        viewModelScope.launch {
+            repository.updateMarkers(recording, current)
+        }
+    }
+
+    fun splitByMarkers(recording: RecordingEntity) {
+        val points = AudioMarkerCodec.decode(recording.markersJson)
+            .map { it.timestampMs }
+            .filter { it in 300L..(recording.durationMs - 300L) }
+            .distinct()
+            .sorted()
+        if (points.isEmpty()) {
+            _toastEvents.tryEmit("স্প্লিট করতে অন্তত ১টি মাঝামাঝি মার্কার যোগ করুন")
+            return
+        }
+        val s = settings.value
+        playerController.stop()
+        _toolBusyMessage.value = "মার্কার অনুযায়ী ভাগ হচ্ছে..."
+        _toolProgress.value = 0.05f
+        viewModelScope.launch {
+            val res = toolsEngine.splitRecording(
+                recording = recording,
+                splitPointsMs = points,
+                bitrateKbps = s.bitrateKbps,
+                autoExport = s.autoExportToMusic,
+                onProgress = { _toolProgress.value = it },
+            )
+            _toolBusyMessage.value = null
+            _toolProgress.value = 0f
+            res.onSuccess { parts ->
+                _toastEvents.tryEmit("মার্কার অনুযায়ী ${parts.size}টি MP3 তৈরি হয়েছে!")
+            }.onFailure { err ->
+                _toastEvents.tryEmit(err.localizedMessage ?: "স্প্লিট করা যায়নি")
+            }
+        }
+    }
+
+    fun convertFormat(recording: RecordingEntity, format: ExportAudioFormat) {
+        _toolBusyMessage.value = "${format.labelBn}-এ কনভার্ট হচ্ছে..."
+        _toolProgress.value = 0.05f
+        viewModelScope.launch {
+            val res = formatConverter.convertAndExport(
+                sourceFile = File(recording.filePath),
+                title = recording.title,
+                targetFormat = format,
+                onProgress = { _toolProgress.value = it },
+            )
+            _toolBusyMessage.value = null
+            _toolProgress.value = 0f
+            res.onSuccess { msg ->
+                _toastEvents.tryEmit(msg)
+            }.onFailure { err ->
+                _toastEvents.tryEmit(err.localizedMessage ?: "কনভার্ট ব্যর্থ হয়েছে")
+            }
+        }
+    }
+
+    fun openTranscriptDialog(recording: RecordingEntity) {
+        _transcriptState.value = TranscriptDialogState(
+            targetRecording = recording,
+            isLoading = false,
+            text = recording.transcript,
+            errorBn = null,
+        )
+    }
+
+    fun transcribeRecording(recording: RecordingEntity, language: TranscriptLanguage) {
+        _transcriptState.value = TranscriptDialogState(
+            targetRecording = recording,
+            isLoading = true,
+            text = "",
+            errorBn = null,
+        )
+        viewModelScope.launch {
+            val res = transcriber.transcribeMp3(
+                mp3File = File(recording.filePath),
+                language = language,
+                onPartialText = { partial ->
+                    _transcriptState.value = _transcriptState.value.copy(text = partial)
+                },
+            )
+            res.onSuccess { finalText ->
+                repository.updateTranscript(recording, finalText)
+                _transcriptState.value = _transcriptState.value.copy(
+                    isLoading = false,
+                    text = finalText,
+                    errorBn = null,
+                )
+                _toastEvents.tryEmit("ট্রান্সক্রিপশন সম্পন্ন ও সেভ হয়েছে!")
+            }.onFailure { err ->
+                _transcriptState.value = _transcriptState.value.copy(
+                    isLoading = false,
+                    errorBn = err.localizedMessage ?: "ট্রান্সক্রিপশন সম্পন্ন করা যায়নি।",
+                )
+            }
+        }
+    }
+
+    fun clearTranscriptState() {
+        _transcriptState.value = TranscriptDialogState()
+    }
+
+    fun notifyCopiedTranscript() {
+        _toastEvents.tryEmit("টেক্সট কপি করা হয়েছে")
+    }
+
     // Settings updates
     fun setBitrate(kbps: Int) = viewModelScope.launch { settingsStore.setBitrate(kbps) }
     fun setSampleRate(hz: Int) = viewModelScope.launch { settingsStore.setSampleRate(hz) }
@@ -440,6 +623,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setReverbMix(value: Float) = viewModelScope.launch { settingsStore.setReverbMix(value) }
     fun setReverbRoomSize(value: Float) = viewModelScope.launch { settingsStore.setReverbRoomSize(value) }
     fun setVoiceBoost(value: Float) = viewModelScope.launch { settingsStore.setVoiceBoost(value) }
+    fun setVoxEnabled(enabled: Boolean) = viewModelScope.launch { settingsStore.setVoxEnabled(enabled) }
+    fun setVoxThresholdDb(db: Float) = viewModelScope.launch { settingsStore.setVoxThresholdDb(db) }
     fun applyPreset(preset: com.example.audio.StudioEffectPreset) = viewModelScope.launch {
         settingsStore.applyPreset(preset)
     }

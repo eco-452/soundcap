@@ -27,6 +27,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Album
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.BookmarkAdd
 import androidx.compose.material.icons.rounded.CallSplit
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
@@ -34,6 +36,7 @@ import androidx.compose.material.icons.rounded.ContentCut
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.DriveFileRenameOutline
+import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.FolderCopy
 import androidx.compose.material.icons.rounded.Merge
 import androidx.compose.material.icons.rounded.MoreVert
@@ -42,6 +45,7 @@ import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Transform
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -77,12 +81,20 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.R
+import com.example.audio.AudioMarkerCodec
+import com.example.audio.ExportAudioFormat
 import com.example.audio.PlaybackState
 import com.example.audio.RingtoneHelper
 import com.example.audio.SystemToneType
+import com.example.audio.TranscriptLanguage
 import com.example.data.local.RecordingEntity
+import com.example.ui.TranscriptDialogState
+import com.example.ui.components.FolderPickerDialog
+import com.example.ui.components.FormatConvertDialog
 import com.example.ui.components.Id3TagDialog
+import com.example.ui.components.MarkersDialog
 import com.example.ui.components.StudioPillBadge
+import com.example.ui.components.TranscriptDialog
 import com.example.util.Formatters
 import java.io.File
 
@@ -114,6 +126,20 @@ fun LibraryScreen(
     onSplitEqualParts: (RecordingEntity, Int) -> Unit = { _, _ -> },
     onSaveId3Tags: (RecordingEntity, String, String, String, String, Uri?) -> Unit = { _, _, _, _, _, _ -> },
     onSetAsSystemTone: (RecordingEntity, SystemToneType) -> Unit = { _, _ -> },
+    activeFolder: String? = null,
+    availableFolders: List<String> = emptyList(),
+    transcriptState: TranscriptDialogState = TranscriptDialogState(),
+    onFolderFilterChange: (String?) -> Unit = {},
+    onSetFolder: (RecordingEntity, String) -> Unit = { _, _ -> },
+    onOpenTranscript: (RecordingEntity) -> Unit = {},
+    onStartTranscribe: (RecordingEntity, TranscriptLanguage) -> Unit = { _, _ -> },
+    onDismissTranscript: () -> Unit = {},
+    onCopyTranscriptToast: () -> Unit = {},
+    onConvertFormat: (RecordingEntity, ExportAudioFormat) -> Unit = { _, _ -> },
+    onAddMarker: (RecordingEntity, Long, String) -> Unit = { _, _, _ -> },
+    onDeleteMarker: (RecordingEntity, Int) -> Unit = { _, _ -> },
+    onSplitByMarkers: (RecordingEntity) -> Unit = {},
+    onSeekPlayback: (Int) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -123,6 +149,9 @@ fun LibraryScreen(
     var id3Target by remember { mutableStateOf<RecordingEntity?>(null) }
     var splitTarget by remember { mutableStateOf<RecordingEntity?>(null) }
     var toneTarget by remember { mutableStateOf<RecordingEntity?>(null) }
+    var formatTarget by remember { mutableStateOf<RecordingEntity?>(null) }
+    var folderTarget by remember { mutableStateOf<RecordingEntity?>(null) }
+    var markerTargetId by remember { mutableStateOf<Long?>(null) }
     var showMergeTitleDialog by remember { mutableStateOf(false) }
     var mergeTitleText by remember { mutableStateOf("Merged_Audio") }
     var showWriteSettingsDialog by remember { mutableStateOf(false) }
@@ -297,11 +326,38 @@ fun LibraryScreen(
                 )
             }
 
+            // Folder Filter Chips
+            if (availableFolders.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(4.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    FilterChip(
+                        selected = activeFolder == null,
+                        onClick = { onFolderFilterChange(null) },
+                        leadingIcon = { Icon(Icons.Rounded.Folder, null, Modifier.size(16.dp)) },
+                        label = { Text("সব ফোল্ডার") },
+                        modifier = Modifier.testTag("folder_filter_all"),
+                    )
+                    availableFolders.forEach { folder ->
+                        FilterChip(
+                            selected = activeFolder.equals(folder, ignoreCase = true),
+                            onClick = { onFolderFilterChange(folder) },
+                            label = { Text(folder) },
+                            modifier = Modifier.testTag("folder_filter_$folder"),
+                        )
+                    }
+                }
+            }
+
             Spacer(modifier = Modifier.height(10.dp))
 
             if (recordings.isEmpty()) {
                 EmptyLibraryState(
-                    isFiltered = searchQuery.isNotBlank() || activeFilter != null,
+                    isFiltered = searchQuery.isNotBlank() || activeFilter != null || activeFolder != null,
                     onImportLocal = onImportLocalFile,
                 )
             } else {
@@ -327,6 +383,10 @@ fun LibraryScreen(
                             onSplitClick = { splitTarget = recording },
                             onId3Click = { id3Target = recording },
                             onRingtoneClick = { toneTarget = recording },
+                            onTranscriptClick = { onOpenTranscript(recording) },
+                            onFormatConvertClick = { formatTarget = recording },
+                            onFolderClick = { folderTarget = recording },
+                            onMarkersClick = { markerTargetId = recording.id },
                             onRenameClick = {
                                 renameTarget = recording
                                 renameText = recording.title
@@ -598,6 +658,70 @@ fun LibraryScreen(
             },
         )
     }
+
+    // AI Transcription Dialog
+    if (transcriptState.targetRecording != null) {
+        TranscriptDialog(
+            state = transcriptState,
+            onStartTranscribe = onStartTranscribe,
+            onDismiss = onDismissTranscript,
+            onCopyToast = onCopyTranscriptToast,
+        )
+    }
+
+    // Format Conversion Dialog (WAV / M4A / compressed MP3)
+    formatTarget?.let { target ->
+        FormatConvertDialog(
+            recording = target,
+            onSelectFormat = { fmt ->
+                formatTarget = null
+                onConvertFormat(target, fmt)
+            },
+            onDismiss = { formatTarget = null },
+        )
+    }
+
+    // Folder Picker Dialog
+    folderTarget?.let { target ->
+        FolderPickerDialog(
+            recording = target,
+            existingFolders = availableFolders,
+            onSaveFolder = { folder ->
+                folderTarget = null
+                onSetFolder(target, folder)
+            },
+            onDismiss = { folderTarget = null },
+        )
+    }
+
+    // Timestamp Markers Dialog (lookup latest entity so newly added/deleted markers refresh live)
+    markerTargetId?.let { id ->
+        val latest = recordings.firstOrNull { it.id == id }
+        if (latest == null) {
+            markerTargetId = null
+        } else {
+            val posMs = if (playbackState.activeKey == "rec:${latest.id}") {
+                playbackState.positionMs.toLong()
+            } else 0L
+            MarkersDialog(
+                recording = latest,
+                currentPlayPosMs = posMs,
+                onJumpTo = { ts ->
+                    if (playbackState.activeKey != "rec:${latest.id}") {
+                        onPlayToggle(latest)
+                    }
+                    onSeekPlayback(ts.toInt())
+                },
+                onAddMarker = { ts, label -> onAddMarker(latest, ts, label) },
+                onDeleteMarker = { idx -> onDeleteMarker(latest, idx) },
+                onSplitByMarkers = {
+                    markerTargetId = null
+                    onSplitByMarkers(latest)
+                },
+                onDismiss = { markerTargetId = null },
+            )
+        }
+    }
 }
 
 @Composable
@@ -616,6 +740,10 @@ private fun RecordingItemCard(
     onSplitClick: () -> Unit,
     onId3Click: () -> Unit,
     onRingtoneClick: () -> Unit,
+    onTranscriptClick: () -> Unit,
+    onFormatConvertClick: () -> Unit,
+    onFolderClick: () -> Unit,
+    onMarkersClick: () -> Unit,
     onRenameClick: () -> Unit,
     onDeleteClick: () -> Unit,
 ) {
@@ -773,6 +901,31 @@ private fun RecordingItemCard(
                             )
                         }
                     }
+                    val markerCount = remember(recording.markersJson) {
+                        AudioMarkerCodec.decode(recording.markersJson).size
+                    }
+                    if (recording.folderName.isNotBlank() || markerCount > 0 || recording.transcript.isNotBlank()) {
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            if (recording.folderName.isNotBlank()) {
+                                StudioPillBadge(text = recording.folderName)
+                            }
+                            if (markerCount > 0) {
+                                StudioPillBadge(
+                                    text = "$markerCount মার্কার",
+                                    containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                                )
+                            }
+                            if (recording.transcript.isNotBlank()) {
+                                StudioPillBadge(
+                                    text = "টেক্সট আছে",
+                                    containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                                    contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                                )
+                            }
+                        }
+                    }
                 }
 
                 Box {
@@ -794,6 +947,26 @@ private fun RecordingItemCard(
                             text = { Text("ট্রিম ও এডিট") },
                             leadingIcon = { Icon(Icons.Rounded.ContentCut, null) },
                             onClick = { menuExpanded = false; onEdit() },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("টেক্সটে রূপান্তর (AI)") },
+                            leadingIcon = { Icon(Icons.Rounded.AutoAwesome, null) },
+                            onClick = { menuExpanded = false; onTranscriptClick() },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("ফরম্যাট কনভার্ট (WAV/M4A)") },
+                            leadingIcon = { Icon(Icons.Rounded.Transform, null) },
+                            onClick = { menuExpanded = false; onFormatConvertClick() },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("ফোল্ডারে রাখুন") },
+                            leadingIcon = { Icon(Icons.Rounded.Folder, null) },
+                            onClick = { menuExpanded = false; onFolderClick() },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("টাইমস্ট্যাম্প মার্কার") },
+                            leadingIcon = { Icon(Icons.Rounded.BookmarkAdd, null) },
+                            onClick = { menuExpanded = false; onMarkersClick() },
                         )
                         DropdownMenuItem(
                             text = { Text("ভাগ করুন (Split)") },

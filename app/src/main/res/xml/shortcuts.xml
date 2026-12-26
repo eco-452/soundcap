@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutId="quick_voice"
+        android:shortcutShortLabel="@string/shortcut_voice_short"
+        android:shortcutLongLabel="@string/shortcut_voice_long">
+        <intent
+            android:action="com.example.ACTION_QUICK_VOICE"
+            android:targetClass="com.example.MainActivity"
+            android:targetPackage="com.aistudio.soundcap.vrkplz" />
+    </shortcut>
+    <shortcut
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutId="open_library"
+        android:shortcutShortLabel="@string/shortcut_library_short"
+        android:shortcutLongLabel="@string/shortcut_library_long">
+        <intent
+            android:action="com.example.ACTION_OPEN_LIBRARY"
+            android:targetClass="com.example.MainActivity"
+            android:targetPackage="com.aistudio.soundcap.vrkplz" />
+    </shortcut>
+</shortcuts>
