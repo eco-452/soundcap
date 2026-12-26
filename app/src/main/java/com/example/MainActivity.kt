@@ -27,10 +27,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.LibraryMusic
 import androidx.compose.material.icons.outlined.Mic
+import androidx.compose.material.icons.outlined.RecordVoiceOver
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -68,11 +70,13 @@ import com.example.audio.RecordingPhase
 import com.example.data.preferences.ThemePreference
 import com.example.ui.EditorViewModel
 import com.example.ui.MainViewModel
+import com.example.ui.VoiceoverViewModel
 import com.example.ui.components.MiniPlayerBar
 import com.example.ui.screens.EditorScreen
 import com.example.ui.screens.LibraryScreen
 import com.example.ui.screens.RecordScreen
 import com.example.ui.screens.SettingsScreen
+import com.example.ui.screens.VoiceoverScreen
 import com.example.ui.screens.WebBrowserScreen
 import com.example.ui.theme.SoundCapTheme
 import com.example.widget.SoundCapWidget
@@ -81,6 +85,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 object AppRoutes {
     const val RECORD = "record"
     const val LIBRARY = "library"
+    const val VOICEOVER = "voiceover"
     const val BROWSER = "browser"
     const val SETTINGS = "settings"
     const val EDITOR = "editor/{recordingId}"
@@ -99,6 +104,7 @@ private data class NavTab(
 private val NAV_TABS = listOf(
     NavTab(AppRoutes.RECORD, R.string.nav_record, Icons.Rounded.Mic, Icons.Outlined.Mic, "nav_record"),
     NavTab(AppRoutes.LIBRARY, R.string.nav_library, Icons.Rounded.LibraryMusic, Icons.Outlined.LibraryMusic, "nav_library"),
+    NavTab(AppRoutes.VOICEOVER, R.string.nav_voiceover, Icons.Rounded.RecordVoiceOver, Icons.Outlined.RecordVoiceOver, "nav_voiceover"),
     NavTab(AppRoutes.BROWSER, R.string.nav_browser, Icons.Rounded.Language, Icons.Outlined.Language, "nav_browser"),
     NavTab(AppRoutes.SETTINGS, R.string.nav_settings, Icons.Rounded.Settings, Icons.Outlined.Settings, "nav_settings"),
 )
@@ -525,6 +531,48 @@ private fun SoundCapRoot(
                                 onDeleteMarker = mainVm::deleteMarker,
                                 onSplitByMarkers = mainVm::splitByMarkers,
                                 onSeekPlayback = mainVm::seekPlayback,
+                            )
+                        }
+
+                        composable(AppRoutes.VOICEOVER) {
+                            val voiceVm: VoiceoverViewModel = viewModel()
+                            val voiceState by voiceVm.state.collectAsStateWithLifecycle()
+                            val voicePlayback by voiceVm.playbackState.collectAsStateWithLifecycle()
+
+                            LaunchedEffect(voiceVm) {
+                                voiceVm.events.collect { msg ->
+                                    snackbarHostState.showSnackbar(msg)
+                                }
+                            }
+
+                            VoiceoverScreen(
+                                state = voiceState,
+                                playbackState = voicePlayback,
+                                onScriptChange = voiceVm::updateScript,
+                                onTitleChange = voiceVm::updateTitle,
+                                onEngineModeChange = voiceVm::setEngineMode,
+                                onModelTierChange = voiceVm::setModelTier,
+                                onScriptModeChange = voiceVm::setScriptMode,
+                                onLanguageChange = voiceVm::setLanguage,
+                                onStyleChange = voiceVm::setStyle,
+                                onCustomStyleChange = voiceVm::updateCustomStyleNote,
+                                onPrimaryVoiceSelect = voiceVm::selectPrimaryVoice,
+                                onSecondaryVoiceSelect = voiceVm::selectSecondaryVoice,
+                                onSpeakerOneNameChange = voiceVm::updateSpeakerOneName,
+                                onSpeakerTwoNameChange = voiceVm::updateSpeakerTwoName,
+                                onBitrateChange = voiceVm::setBitrate,
+                                onAutoExportChange = voiceVm::setAutoExport,
+                                onApplySample = voiceVm::applySampleScript,
+                                onRefreshOfflineStatus = voiceVm::refreshOfflineStatus,
+                                onOpenOfflineDownloader = voiceVm::openOfflineVoicePackDownloader,
+                                onGenerateClick = voiceVm::generateVoiceover,
+                                onPreviewToggle = voiceVm::togglePreviewLastGenerated,
+                                onOpenEditor = { recId ->
+                                    mainVm.stopPlayback()
+                                    navController.navigate(AppRoutes.editorRoute(recId))
+                                },
+                                onDownloadToMusic = voiceVm::downloadLastToMusic,
+                                onShare = voiceVm::shareLastGenerated,
                             )
                         }
 

@@ -3,6 +3,7 @@
     <string name="app_tagline">অডিও ক্যাপচার ও MP3 স্টুডিও</string>
     <string name="nav_record">রেকর্ড</string>
     <string name="nav_library">লাইব্রেরি</string>
+    <string name="nav_voiceover">ভয়েস AI</string>
     <string name="nav_browser">ওয়েব</string>
     <string name="nav_settings">সেটিংস</string>
     <string name="notification_channel_name">অডিও রেকর্ডিং</string>

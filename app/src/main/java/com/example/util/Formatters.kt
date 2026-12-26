@@ -53,6 +53,7 @@ object Formatters {
         "microphone" -> "মাইক্রোফোন"
         "local" -> "লোকাল ফাইল"
         "merged" -> "মার্জড"
+        "voiceover" -> "AI ভয়েসওভার"
         else -> "অডিও"
     }
 }

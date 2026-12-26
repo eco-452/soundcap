@@ -33,4 +33,7 @@ class AppContainer(context: Context) {
     val transcriber: com.example.audio.AudioTranscriber by lazy {
         com.example.audio.AudioTranscriber()
     }
+    val voiceoverEngine: com.example.audio.AiVoiceoverEngine by lazy {
+        com.example.audio.AiVoiceoverEngine(appContext)
+    }
 }
